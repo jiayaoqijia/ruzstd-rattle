@@ -1,0 +1,250 @@
+// Copyright 2026 The ruzstd-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Huffman coding of literals: the weights of RFC 8878 section 4.2.1, the table that they make, and decoding with
+//! it.
+
+use crate::bits::Back;
+use crate::fse::{build, init, read_counts, symbol, update, width, Fse, State};
+use crate::Error;
+
+/// A decoding table of `2 ^ bits` entries, at most 2048. An entry holds a symbol in its low 8 bits and the length
+/// of its code above them. A `bits` of 0 is a table that was never built.
+#[derive(Clone, Copy)]
+pub struct Huff {
+    pub bits: usize,
+    pub cells: [u16; 2048],
+
+    ghost small: { bits ≤ 11 },
+}
+
+impl Huff {
+    pub fn empty() -> Huff
+        ensures { result.bits ≡ 0 }
+    {
+        Huff { bits: 0, cells: [0; 2048] }
+    }
+}
+
+/// The weights of a table, as read: the weight of the last symbol is left out, since the others decide it.
+#[derive(Clone, Copy)]
+pub struct Weights {
+    pub n: usize,
+    pub w: [u8; 258],
+
+    ghost fits: { n ≤ 258 },
+}
+
+/// Skips the zeros above the first 1 of a backward stream, which pad its last byte. More than 8 of them is an
+/// error.
+pub fn skip_padding(src: &[u8], r: &mut Back) -> Result<(), Error>
+    requires { (length src.now ≡ r.old.len) × (r.old.zeros ≤ 1024) × specs.holds src.now r.old }
+    ensures {
+        specs.holds src.now r.new × (r.new.len ≡ r.old.len) × (r.new.zeros ≤ r.old.zeros + 9)
+        × (specs.consumed r.old ≤ specs.consumed r.new)
+    }
+{
+    let mut skipped: usize = 0;
+    'pad: while skipped < 9 {
+        let v = r.get(src, 1);
+        skipped += 1;
+        if v == 1 {
+            return Ok(());
+        }
+    }
+    Err(Error::ExtraPadding)
+}
+
+/// Reads the weights from the start of `src`, and how many bytes they took.
+pub fn read_weights(src: &[u8]) -> Result<(Weights, usize), Error>
+    requires { length src.now ≤ 1048576 }
+    ensures { (it : types.huff-Weights × ℕ) → result ≡ Ok it → (it.1 ≤ length src.now) × (it.0.n ≤ 255) }
+{
+    if src.len() == 0 {
+        return Err(Error::HuffmanWeights);
+    }
+    let header = src[0] as usize;
+    let mut ws = Weights { n: 0, w: [0; 258] };
+    if header < 128 {
+        let rest = src.len() - 1;
+        if header > rest {
+            return Err(Error::HuffmanWeights);
+        }
+        let (_, fse_stream) = src.split_at(1);
+        let (c, log, used) = match read_counts(fse_stream, 6, 255) {
+            Ok(it) => it,
+            Err(e) => return Err(e),
+        };
+        if used > header {
+            return Err(Error::HuffmanWeights);
+        }
+        let t: Fse = build(&c, log);
+        let (_, after) = fse_stream.split_at(used);
+        let (stream, _) = after.split_at(header - used);
+        let mut r = Back::new(stream);
+        match skip_padding(stream, &mut r) {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
+        let mut s1: State = init(&t, stream, &mut r);
+        let mut s2: State = init(&t, stream, &mut r);
+        'weights: loop {
+            ws.w[ws.n] = symbol(&t, s1) as u8;
+            ws.n += 1;
+            update(&t, stream, &mut r, &mut s1);
+            if r.over(0) {
+                ws.w[ws.n] = symbol(&t, s2) as u8;
+                ws.n += 1;
+                break 'weights;
+            }
+            ws.w[ws.n] = symbol(&t, s2) as u8;
+            ws.n += 1;
+            update(&t, stream, &mut r, &mut s2);
+            if r.over(0) {
+                ws.w[ws.n] = symbol(&t, s1) as u8;
+                ws.n += 1;
+                break 'weights;
+            }
+            if ws.n > 255 {
+                return Err(Error::HuffmanWeights);
+            }
+        }
+        if ws.n > 255 {
+            return Err(Error::HuffmanWeights);
+        }
+        Ok((ws, 1 + header))
+    } else {
+        let n = header - 127;
+        let need = (n + 1) / 2;
+        if src.len() - 1 < need {
+            return Err(Error::HuffmanWeights);
+        }
+        let mut i = 0;
+        'nibbles: while i < n {
+            let b = src[1 + i / 2];
+            ws.w[i] = if i % 2 == 0 { b >> 4 } else { b & 15 };
+            i += 1;
+        }
+        ws.n = n;
+        Ok((ws, 1 + need))
+    }
+}
+
+/// The table of these weights, as RFC 8878 section 4.2.1 builds it: codes of the same length go to their symbols in
+/// order, and longer codes come first.
+pub fn build_table(ws: &Weights) -> Result<Huff, Error>
+    requires { ws.now.n ≤ 255 }
+    ensures { (h : types.huff-Huff) → result ≡ Ok h → 1 ≤ h.bits }
+    ensures code {
+        (h : types.huff-Huff) → result ≡ Ok h
+            → (l : ℕ) × (take (2 ^ h.bits) h.cells ≡ specs.canon (specs.lens_of ws.now.w h.bits ws.now.n ++ [ l ]) h.bits)
+    }
+{
+    let mut sum: u32 = 0;
+    let mut i = 0;
+    'sum: while i < ws.n {
+        let w = ws.w[i] as u32;
+        if w > 11 {
+            return Err(Error::HuffmanWeights);
+        }
+        if w > 0 {
+            sum += 1u32 << (w - 1);
+        }
+        i += 1;
+    }
+    if sum == 0 {
+        return Err(Error::HuffmanWeights);
+    }
+    let max_bits = width(sum);
+    if max_bits > 11 {
+        return Err(Error::HuffmanWeights);
+    }
+    let left = (1u32 << max_bits) - sum;
+    if left == 0 || (left & (left - 1)) != 0 {
+        return Err(Error::HuffmanWeights);
+    }
+    let last = width(left);
+    if last > max_bits {
+        return Err(Error::HuffmanWeights);
+    }
+    // The number of bits of each symbol, the last one's included.
+    let mut nbits = [0u32; 256];
+    let mut i = 0;
+    'bits: while i < ws.n {
+        let w = ws.w[i] as u32;
+        nbits[i] = if w > 0 && w <= max_bits { max_bits + 1 - w } else { 0 };
+        i += 1;
+    }
+    nbits[ws.n] = max_bits + 1 - last;
+    // The canonical code: the longest codes first, and among codes of one length the symbols in order, each over
+    // as many cells as its length leaves bits. A complete code fills the table exactly.
+    let size: usize = 1usize << max_bits;
+    let count = ws.n + 1;
+    let mut h = Huff { bits: max_bits as usize, cells: [0; 2048] };
+    let mut pos: usize = 0;
+    let mut j: usize = 0;
+    'groups: while j < max_bits as usize {
+        let b = max_bits as usize - j;
+        let len: usize = 1usize << j;
+        let mut s: usize = 0;
+        'syms: while s < count {
+            if nbits[s] as usize == b {
+                if len > size - pos {
+                    return Err(Error::HuffmanWeights);
+                }
+                let cell = (s + 256 * b) as u16;
+                let mut k: usize = 0;
+                'fill: while k < len {
+                    h.cells[pos + k] = cell;
+                    k += 1;
+                }
+                pos += len;
+            }
+            s += 1;
+        }
+        j += 1;
+    }
+    if pos != size {
+        return Err(Error::HuffmanWeights);
+    }
+    Ok(h)
+}
+
+/// Decodes one stream of literals into `out[at..end]` (RFC 8878 section 4.2.2): a literal for each state while more
+/// than `-bits` of its bits are left. A stream that gives more or fewer than `end - at` literals, or isn't consumed
+/// exactly, is an error.
+pub fn decode_stream(h: &Huff, src: &[u8], out: &mut [u8], at: usize, end: usize) -> Result<usize, Error>
+    requires { (length src.now ≤ 1048576) × (at ≤ end) × (end ≤ length out.old) × (1 ≤ h.now.bits) }
+    ensures {
+        (length out.new ≡ length out.old)
+        × ((n : ℕ) → result ≡ Ok n → n ≡ end)
+    }
+{
+    let mut r = Back::new(src);
+    match skip_padding(src, &mut r) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    let bits = h.bits;
+    let mask = (1usize << bits) - 1;
+    let mut st = r.get(src, bits) as usize & mask;
+    let mut d = at;
+    'symbols: while !r.over(bits - 1) {
+        if d >= end {
+            return Err(Error::LiteralCount);
+        }
+        let cell = h.cells[st];
+        out[d] = (cell & 255) as u8;
+        d += 1;
+        let nb = ((cell >> 8) & 15) as usize;
+        let add = r.get(src, nb) as usize;
+        st = ((st << nb) | add) & mask;
+    }
+    if r.over(bits) {
+        return Err(Error::LiteralStreams);
+    }
+    if d != end {
+        return Err(Error::LiteralCount);
+    }
+    Ok(d)
+}

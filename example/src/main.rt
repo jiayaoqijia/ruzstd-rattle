@@ -1,0 +1,72 @@
+// Copyright 2026 The ruzstd-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Decodes two small frames, reads one in pieces, and proves something about two functions that use the decoder.
+
+#![targets("x86_64-linux")]
+
+ghost { from Rattle.ruzstd.specs use grow };
+ghost { from native.List use drop, take };
+
+use ruzstd::block::copy_match;
+use ruzstd::{decode_to_vec, Error, StreamingDecoder};
+
+/// Whatever the input, damaged or made to be large, the output has at most 64 KiB: the decoder stops with an error
+/// first.
+pub fn bounded(input: &[u8]) -> usize
+    ensures { result ≤ 65536 }
+{
+    match decode_to_vec(input, 65536) {
+        Ok(v) => v.len(),
+        Err(_) => 0,
+    }
+}
+
+/// A run of `ml` bytes after place `d` that repeat the one before it, as a match of offset 1 makes it: the contract
+/// says exactly what the buffer then holds, and that nothing past the run changes.
+pub fn run(out: &mut [u8], d: usize, ml: usize)
+    requires { (1 ≤ d) × (d + ml ≤ length out.old) }
+    ensures { out.new ≡ grow (take d out.old) 1 ml ++ drop (d + ml) out.old }
+{
+    copy_match(out, d, 1, ml);
+}
+
+#[unconfined]
+fn main() {
+    // One frame of one raw block, "hello", and its size in the header.
+    let raw: [u8; 14] = [0x28, 0xb5, 0x2f, 0xfd, 0x20, 0x05, 0x29, 0x00, 0x00, 0x68, 0x65, 0x6c, 0x6c, 0x6f];
+    // One frame of one RLE block: the byte 'z', 6 times.
+    let rle: [u8; 10] = [0x28, 0xb5, 0x2f, 0xfd, 0x20, 0x06, 0x33, 0x00, 0x00, 0x7a];
+    match decode_to_vec(&raw, 1024) {
+        Ok(v) => println!("raw: {}", String::from_utf8_lossy(&v)),
+        Err(e) => println!("raw: error {:?}", e),
+    }
+    match decode_to_vec(&rle, 1024) {
+        Ok(v) => println!("rle: {}", String::from_utf8_lossy(&v)),
+        Err(e) => println!("rle: error {:?}", e),
+    }
+    // The same frame, damaged: its magic number is wrong.
+    let mut bad = raw;
+    bad[0] = 0x29;
+    match decode_to_vec(&bad, 1024) {
+        Ok(_) => println!("damaged: decoded"),
+        Err(e) => println!("damaged: {}", if e == Error::BadMagicNumber { "bad magic number" } else { "other error" }),
+    }
+    // Read the first frame two bytes at a time.
+    match StreamingDecoder::new(&raw, 1024) {
+        Ok(mut s) => {
+            let mut piece = [0u8; 2];
+            let mut n = s.read(&mut piece);
+            while n > 0 {
+                let k = if n < 2 { n } else { 2 };
+                println!("piece: {}", String::from_utf8_lossy(&piece[..k]));
+                n = s.read(&mut piece);
+            }
+        }
+        Err(e) => println!("stream: error {:?}", e),
+    }
+    let mut buf = [b'a', b'b', 0, 0, 0, 0];
+    run(&mut buf, 2, 4);
+    println!("run: {}", String::from_utf8_lossy(&buf));
+    println!("bounded: {} bytes, and never more than 65536", bounded(&raw));
+}

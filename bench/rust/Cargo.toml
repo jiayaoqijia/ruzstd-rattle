@@ -1,0 +1,14 @@
+# The same benchmark, with the Rust crate, and the maker of its files.
+[package]
+name = "bench-rust"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+
+[dependencies]
+ruzstd = "=0.9.1"
+
+[profile.release]
+lto = true
+codegen-units = 1

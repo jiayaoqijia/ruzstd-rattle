@@ -1,0 +1,71 @@
+-- Copyright 2026 The ruzstd-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A match copied a piece at a time, each piece no longer than the offset, is the match copied a byte at a time.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, drop, length, ltb, take, true, false, ℕ, ◌%◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌,
+    ◌≡◌, ◌≤◌, ◌⊎◌, inl, inr
+from native.List use elements, ext_get_or, get_or, lengths
+from std.List use append-nil, append_assoc
+from std.Path use ap, refl, sym, ◌∙◌
+from Rattle.ruzstd.specs use grow
+
+pub length-grow : (xs : List ℕ) (off m : ℕ) → length (grow xs off m) ≡ length xs + m
+length-grow xs off zero = omega
+length-grow xs off (suc m) = grind (length-grow (xs ++ [ get_or xs (length xs - off) 0 ]) off m, lengths)
+
+pub grow-add : (xs : List ℕ) (off a b : ℕ) → grow xs off (a + b) ≡ grow (grow xs off a) off b
+grow-add xs off zero b = let e : 0 + b ≡ b = omega in ap (λ k. grow xs off k) e
+grow-add xs off (suc a) b =
+    let e : suc a + b ≡ suc (a + b) = omega in
+    ap (λ k. grow xs off k) e ∙ grow-add (xs ++ [ get_or xs (length xs - off) 0 ]) off a b
+
+-- One step: the byte that a match adds, put after the piece copied so far.
+step : (ys : List ℕ) (off c : ℕ) → 1 ≤ off → off ≤ length ys → suc c ≤ off
+    → (ys ++ [ get_or ys (length ys - off) 0 ])
+        ++ take c (drop (length (ys ++ [ get_or ys (length ys - off) 0 ]) - off) (ys ++ [ get_or ys (length ys - off) 0 ]))
+      ≡ ys ++ take (suc c) (drop (length ys - off) ys)
+step ys off c h1 h2 h3 =
+    ext_get_or 0 _ _ (grind lengths) (λ i lt. grind (elements, lengths))
+
+-- A piece no longer than the offset is a plain copy of bytes that are already there.
+pub grow-short : (ys : List ℕ) (off c : ℕ) → 1 ≤ off → off ≤ length ys → c ≤ off
+    → grow ys off c ≡ ys ++ take c (drop (length ys - off) ys)
+grow-short ys off zero h1 h2 h3 = sym (append-nil ys)
+grow-short ys off (suc c) h1 h2 h3 =
+    let y = get_or ys (length ys - off) 0 in
+    let more : off ≤ length (ys ++ [ y ]) = grind lengths in
+    grow-short (ys ++ [ y ]) off c h1 more (omega) ∙ step ys off c h1 h2 h3
+
+-- The first `n` places, when `xs` is that long.
+take-whole : (xs ys : List ℕ) (n : ℕ) → length xs ≡ n → take n (xs ++ ys) ≡ xs
+take-whole xs ys n e = ext_get_or 0 _ _ (grind lengths) (λ i lt. grind (elements, lengths))
+
+-- A match that fits behind its own start: one copy.
+pub copy-whole : (o : List ℕ) (d off ml : ℕ) → 1 ≤ off → off ≤ d → ml ≤ off → d + ml ≤ length o
+    → take d o ++ (take ml (drop (d - off) o) ++ drop (d + ml) o) ≡ grow (take d o) off ml ++ drop (d + ml) o
+copy-whole o d off ml h1 h2 h3 h4 =
+    let short = grow-short (take d o) off ml h1 (grind lengths) h3 in
+    let l : length (take d o) ≡ d = grind lengths in
+    let e : take d o ++ (take ml (drop (d - off) o) ++ drop (d + ml) o)
+          ≡ (take d o ++ take ml (drop (length (take d o) - off) (take d o))) ++ drop (d + ml) o =
+        ext_get_or 0 _ _ (grind lengths) (λ i lt. grind (elements, lengths, l)) in
+    e ∙ sym (ap (λ g. g ++ drop (d + ml) o) short)
+
+-- One piece more of a match that overlaps itself.
+pub copy-piece : (o : List ℕ) (d off done c : ℕ) → 1 ≤ off → off ≤ d → c ≤ off → d + done + c ≤ length o
+    → take (d + done) (grow (take d o) off done ++ drop (d + done) o)
+        ++ (take c (drop (d - off + done) (grow (take d o) off done ++ drop (d + done) o))
+            ++ drop (d + done + c) (grow (take d o) off done ++ drop (d + done) o))
+      ≡ grow (take d o) off (done + c) ++ drop (d + done + c) o
+copy-piece o d off done c h1 h2 h3 h4 =
+    let g = grow (take d o) off done in
+    let lg : length g ≡ d + done = length-grow (take d o) off done ∙ ap (λ k. k + done) (grind lengths) in
+    let short = grow-short g off c h1 (omega lg) h3 in
+    let e : take (d + done) (g ++ drop (d + done) o)
+              ++ (take c (drop (d - off + done) (g ++ drop (d + done) o)) ++ drop (d + done + c) (g ++ drop (d + done) o))
+          ≡ (g ++ take c (drop (length g - off) g)) ++ drop (d + done + c) o =
+        ext_get_or 0 _ _ (grind (lengths, lg)) (λ i lt. grind (elements, lengths, lg)) in
+    e ∙ sym (ap (λ x. x ++ drop (d + done + c) o) (grow-add (take d o) off done c ∙ short))

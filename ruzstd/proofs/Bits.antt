@@ -1,0 +1,27 @@
+-- Copyright 2026 The ruzstd-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Facts about numbers and their bits.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, length, ltb, true, false, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌
+from native.Bits use two-pow-pos
+from native.Nat use div-lt_iff_lt-mul, pow-add, mul_comm
+from std.Path use ap, refl, sym, ◌∙◌
+from native.List use get_or
+from Rattle.ruzstd.specs use le_at
+
+-- The bits of a number above its lowest `r` are fewer than `n` if it has fewer than `r + n` bits.
+pub div-lt-pow : (a r n : ℕ) → a < 2 ^ (r + n) → a / 2 ^ r < 2 ^ n
+div-lt-pow a r n h =
+    let e : 2 ^ (r + n) ≡ 2 ^ n * 2 ^ r = pow-add 2 r n ∙ mul_comm (2 ^ r) (2 ^ n) in
+    (div-lt_iff_lt-mul {k = 2 ^ r} {x = a} {y = 2 ^ n} (two-pow-pos r)).1 (rw e at h)
+
+-- One byte more of a little-endian number, below the others.
+pub le_at-down : (bs : List ℕ) (a m : ℕ) → 1 ≤ m → le_at bs a m ≡ get_or bs a 0 + 256 * le_at bs (a + 1) (m - 1)
+le_at-down bs a zero h = absurd (omega h)
+le_at-down bs a (suc m) h =
+    let e : a + 1 ≡ suc a = omega in
+    let f : suc m - 1 ≡ m = omega in
+    rw (e, f) refl

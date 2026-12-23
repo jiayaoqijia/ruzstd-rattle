@@ -1,0 +1,54 @@
+-- Copyright 2026 The twox-hash-rattle Authors
+-- Copyright 2026 The murmur3-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.twox_hash.crate.given use
+    xxhash32-fours-given, xxhash32-last-given, xxhash32-settle-given, xxhash64-eights-given, xxhash64-fours-given,
+    xxhash64-last-given, xxhash64-settle-given
+from Rattle.twox_hash.specs use
+    eight, four32, four64, last32, last64, settle, stripe32, stripe64
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub xxhash32-settle {𝓁} : xxhash32-settle-given {𝓁, _}
+xxhash32-settle = record {
+  loop-rest = λ now. settle 16 stripe32 now.rest.now now.h ≡ settle 16 stripe32 now.bytes.now now.args.h;
+  loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub xxhash32-fours {𝓁} : xxhash32-fours-given {𝓁, _}
+xxhash32-fours = record {
+  loop-rest = λ now. settle 4 four32 now.rest.now now.h ≡ settle 4 four32 now.bytes.now now.args.h;
+  loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub xxhash32-last {𝓁} : xxhash32-last-given {𝓁, _}
+xxhash32-last = record {
+  loop-b = λ now. last32 now.x now.b-iterator ≡ last32 now.args.x now.bytes.now;
+}
+
+abbrev pub xxhash64-settle {𝓁} : xxhash64-settle-given {𝓁, _}
+xxhash64-settle = record {
+  loop-rest = λ now. settle 32 stripe64 now.rest.now now.h ≡ settle 32 stripe64 now.bytes.now now.args.h;
+  loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub xxhash64-fours {𝓁} : xxhash64-fours-given {𝓁, _}
+xxhash64-fours = record {
+  loop-rest = λ now. settle 4 four64 now.rest.now now.h ≡ settle 4 four64 now.bytes.now now.args.h;
+  loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub xxhash64-eights {𝓁} : xxhash64-eights-given {𝓁, _}
+xxhash64-eights = record {
+  loop-rest = λ now. settle 8 eight now.rest.now now.h ≡ settle 8 eight now.bytes.now now.args.h;
+  loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub xxhash64-last {𝓁} : xxhash64-last-given {𝓁, _}
+xxhash64-last = record {
+  loop-b = λ now. last64 now.x now.b-iterator ≡ last64 now.args.x now.bytes.now;
+}

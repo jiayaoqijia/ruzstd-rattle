@@ -1,0 +1,96 @@
+-- Copyright 2026 The ruzstd-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The laws of the backward bit stream.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, length, ltb, true, false, inl, inr, ℕ, ◌%◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌,
+    ◌⊎◌
+from native.List use get_or
+from native.Nat use
+    pow-suc, mod-lt, div-add-mod, div-add-mod', add-mul-div_right, mod-eq_of_lt, div-div-eq-div-mul, div-eq_of_lt, div-one, add-mul-mod_self_right
+from native.Bits use two-pow-pos
+from std.Path use ap, refl, subst, sym, ◌∙◌
+from Rattle.ruzstd.specs use back, bit_at
+
+pub bit_at-lt : (s : List ℕ) (j : ℕ) → bit_at s j < 2
+bit_at-lt s j = grind (mod-lt)
+
+-- The bits from `c`, cut after `a` of them.
+pub back-split : (s : List ℕ) (c a b : ℕ) → back s c (a + b) ≡ back s c a * 2 ^ b + back s (c + a) b
+unfolding back
+back-split s c a zero =
+    let e : a + 0 ≡ a = omega in
+    ap (back s c) e ∙ omega
+back-split s c a (suc b) =
+    let e : a + suc b ≡ suc (a + b) = omega in
+    let f : c + (a + b) ≡ c + a + b = omega in
+    let ih = back-split s c a b in
+    ap (back s c) e ∙ grind (ih, f, pow-suc 2 b)
+
+pub back-lt : (s : List ℕ) (c n : ℕ) → back s c n < 2 ^ n
+unfolding back
+back-lt s c zero = omega
+back-lt s c (suc n) = grind (back-lt s c n, bit_at-lt s (c + n), pow-suc 2 n)
+
+-- Past the start of the stream there are only zeros.
+pub back-past : (s : List ℕ) (c n : ℕ) → 8 * length s ≤ c → back s c n ≡ 0
+unfolding back
+back-past s c zero h = refl
+back-past s c (suc n) h = grind (back-past s c n h)
+
+-- The first `j` bits of a byte, highest first.
+byte-front : (s : List ℕ) (m j : ℕ) → m < length s → get_or s (length s - 1 - m) 0 < 256 → j ≤ 8
+    → back s (8 * m) j ≡ get_or s (length s - 1 - m) 0 / 2 ^ (8 - j)
+unfolding back
+byte-front s m zero h1 h2 h3 = sym (div-eq_of_lt h2)
+byte-front s m (suc j) h1 h2 h3 =
+    let x = get_or s (length s - 1 - m) 0 in
+    let ih = byte-front s m j h1 h2 (omega h3) in
+    let q : (8 * m + j) / 8 ≡ m = omega h3 in
+    let r : (8 * m + j) % 8 ≡ j = omega h3 in
+    let bit : bit_at s (8 * m + j) ≡ x / 2 ^ (7 - j) % 2 = grind (q, r) in
+    let k : 8 - j ≡ suc (7 - j) = omega h3 in
+    let p : 2 ^ (8 - j) ≡ 2 ^ (7 - j) * 2 = ap (λ e. 2 ^ e) k ∙ pow-suc 2 (7 - j) in
+    let dd : x / 2 ^ (8 - j) ≡ x / 2 ^ (7 - j) / 2 = ap (λ e. x / e) p ∙ sym (div-div-eq-div-mul x (2 ^ (7 - j)) 2) in
+    let l : 7 - j ≡ 8 - suc j = omega h3 in
+    rw (ih, dd, bit) (div-add-mod' (x / 2 ^ (7 - j)) 2 ∙ ap (λ e. x / 2 ^ e) l)
+
+-- The next byte of the stream.
+pub back-byte : (s : List ℕ) (m : ℕ) → m < length s → get_or s (length s - 1 - m) 0 < 256
+    → back s (8 * m) 8 ≡ get_or s (length s - 1 - m) 0
+back-byte s m h1 h2 = byte-front s m 8 h1 h2 (omega) ∙ div-one (get_or s (length s - 1 - m) 0)
+
+pub back-zero : (s : List ℕ) (c : ℕ) → back s c 0 ≡ 0
+unfolding back
+back-zero s c = refl
+
+-- A byte more: the bits below those held are those of the byte before `idx`.
+pub back-refill : (s : List ℕ) (c nb idx : ℕ) → 1 ≤ idx → idx ≤ length s → c + nb ≡ 8 * (length s - idx)
+    → get_or s (idx - 1) 0 < 256 → back s c (nb + 8) ≡ back s c nb * 256 + get_or s (idx - 1) 0
+back-refill s c nb idx h1 h2 h3 h4 =
+    let m = length s - idx in
+    let e : length s - 1 - m ≡ idx - 1 = omega (h1, h2) in
+    let small : get_or s (length s - 1 - m) 0 < 256 = rw e h4 in
+    let byte : back s (c + nb) 8 ≡ idx - 1 + 0 - (idx - 1) + get_or s (idx - 1) 0 =
+        rw h3 (back-byte s m (omega (h1, h2)) small ∙ ap (λ k. get_or s k 0) e ∙ omega) in
+    back-split s c nb 8 ∙ grind (byte)
+
+-- Zeros more, past the start.
+pub back-pad : (s : List ℕ) (c nb z : ℕ) → 8 * length s ≤ c + nb → back s c (nb + z) ≡ back s c nb * 2 ^ z
+back-pad s c nb z h = back-split s c nb z ∙ grind (back-past s (c + nb) z h)
+
+-- The first `n` of `n + r` bits, and the `r` after them.
+pub back-front : (s : List ℕ) (c n r : ℕ) → back s c (n + r) / 2 ^ r ≡ back s c n
+back-front s c n r =
+    let b = back-lt s (c + n) r in
+    let e : back s c n * 2 ^ r + back s (c + n) r ≡ back s (c + n) r + back s c n * 2 ^ r = omega in
+    ap (λ y. y / 2 ^ r) (back-split s c n r ∙ e) ∙ add-mul-div_right (back s (c + n) r) (back s c n) (two-pow-pos r)
+      ∙ ap (λ k. k + back s c n) (div-eq_of_lt b) ∙ omega
+
+pub back-rest : (s : List ℕ) (c n r : ℕ) → back s c (n + r) % 2 ^ r ≡ back s (c + n) r
+back-rest s c n r =
+    let b = back-lt s (c + n) r in
+    let e : back s c n * 2 ^ r + back s (c + n) r ≡ back s (c + n) r + back s c n * 2 ^ r = omega in
+    ap (λ y. y % 2 ^ r) (back-split s c n r ∙ e) ∙ add-mul-mod_self_right (back s (c + n) r) (back s c n) (2 ^ r) ∙ mod-eq_of_lt b

@@ -1,0 +1,147 @@
+// Copyright 2026 The ruzstd-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The two bit readers of Zstandard: one that reads a stream backward, from the highest bit of its last byte, and
+//! one that reads forward, from the lowest bit of its first byte.
+
+/// Reads a stream backward. The bits that the encoder wrote last come first, and bits past the start read as 0.
+///
+/// The next `nb` bits are in `acc`, and the bytes below `idx` are not read yet. `zeros` counts the bits that were
+/// read past the start. So `consumed` bits have been read, as `specs.consumed` says.
+#[derive(Clone, Copy)]
+pub struct Back {
+    pub len: usize,
+    pub idx: usize,
+    pub acc: u64,
+    pub nb: usize,
+    pub zeros: usize,
+
+    ghost fits: {
+        (idx ≤ len) × (len ≤ 1048576) × (nb ≤ 64) × (acc < 2 ^ nb) × (nb ≤ 8 * (len - idx) + zeros)
+        × (zeros ≤ 4294967296)
+    },
+}
+
+impl Back {
+    /// A reader at the end of `src`, which is at most 1 MiB.
+    pub fn new(src: &[u8]) -> Back
+        requires { length src.now ≤ 1048576 }
+        ensures { (result.len ≡ length src.now) × (specs.consumed result ≡ 0) × (result.zeros ≡ 0) × specs.holds src.now result }
+    {
+        Back { len: src.len(), idx: src.len(), acc: 0, nb: 0, zeros: 0 }
+    }
+
+    /// Whether fewer than `k` bits are left over: `bits_remaining < k` with the remaining bits as a signed number,
+    /// where reading past the start makes it negative. Here `k` is added on the left instead.
+    pub fn short_of(&self, k: usize) -> bool
+        requires { k ≤ 4294967296 }
+        ensures { result ≡ ltb (8 * self.now.idx + self.now.nb) (self.now.zeros + k) }
+    {
+        8 * self.idx + self.nb < self.zeros + k
+    }
+
+    /// Whether more than `k` bits were read past the start: `bits_remaining < -k`.
+    pub fn over(&self, k: usize) -> bool
+        requires { k ≤ 4294967296 }
+        ensures { result ≡ ltb (8 * self.now.idx + self.now.nb + k) self.now.zeros }
+    {
+        8 * self.idx + self.nb + k < self.zeros
+    }
+
+    /// Moves bytes into `acc` until it has more than 56 bits or the start is reached.
+    fn refill(&mut self, src: &[u8])
+        requires { (length src.now ≡ self.old.len) × specs.holds src.now self.old }
+        ensures {
+            specs.holds src.now self.new ×
+            (self.new.len ≡ self.old.len) × (self.new.zeros ≡ self.old.zeros)
+            × (specs.consumed self.new ≡ specs.consumed self.old)
+            × ((56 < self.new.nb) ⊎ (self.new.idx ≡ 0)) × (self.old.nb ≤ self.new.nb)
+        }
+    {
+        'fill: while self.nb <= 56 && self.idx > 0 {
+            self.idx -= 1;
+            self.acc = self.acc * 256 + src[self.idx] as u64;
+            self.nb += 8;
+        }
+    }
+
+    /// Adds `n - nb` zeros below the bits in `acc`, the bits past the start of the stream.
+    fn pad(&mut self, src: &[u8], n: usize)
+        requires { (self.old.nb < n) × (n ≤ 32) × (self.old.zeros ≤ 4294967264) × (self.old.idx ≡ 0) × specs.holds src.now self.old }
+        ensures {
+            specs.holds src.now self.new ×
+            (self.new.len ≡ self.old.len) × (self.new.idx ≡ self.old.idx) × (self.new.nb ≡ n)
+            × (self.new.zeros ≡ self.old.zeros + (n - self.old.nb))
+            × (specs.consumed self.new ≡ specs.consumed self.old)
+        }
+    {
+        let z = n - self.nb;
+        self.acc = self.acc << z;
+        self.zeros += z;
+        self.nb = n;
+    }
+
+    /// Takes the first `n` of the bits in `acc`.
+    fn take(&mut self, src: &[u8], n: usize) -> u64
+        requires { (1 ≤ n) × (n ≤ self.old.nb) × specs.holds src.now self.old }
+        ensures {
+            specs.holds src.now self.new × (result ≡ specs.back src.now (specs.consumed self.old) n) ×
+            (self.new.len ≡ self.old.len) × (self.new.zeros ≡ self.old.zeros) × (result < 2 ^ n)
+            × (specs.consumed self.new ≡ specs.consumed self.old + n)
+        }
+    {
+        let rest = self.nb - n;
+        let v = self.acc >> rest;
+        self.acc = self.acc % (1u64 << rest);
+        self.nb = rest;
+        v
+    }
+
+    /// The next `n` bits, at most 32 of them, as a number.
+    pub fn get(&mut self, src: &[u8], n: usize) -> u64
+        requires { (length src.now ≡ self.old.len) × (n ≤ 32) × (self.old.zeros ≤ 4294967264) × specs.holds src.now self.old }
+        ensures {
+            specs.holds src.now self.new × (result ≡ specs.back src.now (specs.consumed self.old) n)
+            × (self.new.len ≡ self.old.len) × (result < 2 ^ n) × (specs.consumed self.new ≡ specs.consumed self.old + n)
+            × (self.new.zeros ≤ self.old.zeros + n)
+        }
+    {
+        if n == 0 {
+            return 0;
+        }
+        if self.nb < n {
+            self.refill(src);
+        }
+        if self.nb < n {
+            self.pad(src, n);
+        }
+        self.take(src, n)
+    }
+}
+
+/// Reads a stream forward, from the lowest bit of its first byte. Reading past the end is an error.
+#[derive(Clone, Copy)]
+pub struct Fwd {
+    pub pos: usize,
+}
+
+/// The `n` bits at bit `pos` of `src`, lowest first, if there are that many; at most 16.
+pub fn fwd_get(src: &[u8], r: &mut Fwd, n: usize) -> Option<u32>
+    requires { (1 ≤ n) × (n ≤ 16) × (r.old.pos ≤ 8 * length src.now) × (length src.now ≤ 1048576) }
+    ensures {
+        (r.new.pos ≤ 8 * length src.now)
+        × elim result [ | None ↦ r.new.pos ≡ r.old.pos | Some v ↦ (v < 2 ^ n) × (r.new.pos ≡ r.old.pos + n) ]
+    }
+{
+    if r.pos + n > 8 * src.len() {
+        return None;
+    }
+    let q = r.pos / 8;
+    let b0 = src[q] as u32;
+    let b1 = if q + 1 < src.len() { src[q + 1] as u32 } else { 0 };
+    let b2 = if q + 2 < src.len() { src[q + 2] as u32 } else { 0 };
+    let x = b0 + b1 * 256 + b2 * 65536;
+    let v = (x >> (r.pos % 8) as u32) % (1u32 << n as u32);
+    r.pos += n;
+    Some(v)
+}

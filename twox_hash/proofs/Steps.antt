@@ -1,0 +1,169 @@
+-- Copyright 2026 The twox-hash-rattle Authors
+-- Copyright 2026 The murmur3-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from Prim.Native.Nat use bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Sequences.Slice use Gets
+from Rattle.twox_hash.specs.Lemmas use settle-block, settle-few
+from Rattle.twox_hash.specs.XXHash use Settled, settle
+from Rattle.twox_hash.specs.Stream use more
+from native.List use
+    drop, drop-drop, drop-length, drop_left, length, length-append, length-drop, length-take_of_le, take,
+    take-append-drop, take_left
+from native.Nat use mod-eq-sub-div-mul, mod-lt
+from std.List use List, [], append-nil, append_assoc, ◌++◌
+from std.Option use Option, none, some
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- A copy into a buffer, from what two splits and the copy leave. This is `put-is` of the SHA-256 of bs58-rattle.
+
+abbrev pub pasted : (at : ℕ) (old new : List ℕ) → List ℕ
+pasted at old new = take at old ++ (new ++ drop (at + length new) old)
+
+pub put_by : (old source new a a2 b b2 c2 d d2 : List ℕ) (at size : ℕ)
+    → size ≡ length source
+    → a ≡ take at old
+    → b ≡ drop at old
+    → new ≡ a2 ++ b2
+    → a2 ≡ a
+    → d ≡ drop size b
+    → b2 ≡ c2 ++ d2
+    → c2 ≡ source
+    → d2 ≡ d
+    → new ≡ pasted at old source
+put_by old source new a a2 b b2 c2 d d2 at size is_size is_a is_b is_new is_a2 is_d is_b2 is_c2 is_d2 =
+    let rest : drop size b ≡ drop (at + length source) old =
+      ap (drop size) is_b ∙ drop-drop size at old ∙ ap (λ n. drop (at + n) old) is_size in cc
+
+pasted-front : (at : ℕ) (old new : List ℕ)
+    → at ≤ length old
+    → take (at + length new) (pasted at old new) ≡ take at old ++ new
+pasted-front at old new fits =
+    let size : length (take at old ++ new) ≡ at + length new =
+      length-append (take at old) new ∙ ap (λ n. n + length new) (length-take_of_le at old fits) in
+    ap (take (at + length new)) (sym (append_assoc (take at old) new (drop (at + length new) old)))
+    ∙ ap (λ n. take n ((take at old ++ new) ++ drop (at + length new) old)) (sym size)
+    ∙ take_left (take at old ++ new) (drop (at + length new) old)
+
+pasted-whole : (at : ℕ) (old new : List ℕ)
+    → at ≤ length old
+    → at + length new ≡ length old
+    → pasted at old new ≡ take at old ++ new
+pasted-whole at old new fits ends =
+    ap (λ n. take at old ++ (new ++ drop n old)) ends
+    ∙ ap (λ it. take at old ++ (new ++ it)) (gone old)
+    ∙ ap (λ it. take at old ++ it) (append-nil new)
+  where
+    gone : (l : List ℕ) → drop (length l) l ≡ []
+    gone l = drop-length l
+
+pub gets_some : {A : Type 0} {Fits : Type 0} {Picks : A → Type 0} {result : Option A} {part : A}
+    → Gets Fits Picks result
+    → result ≡ some part
+    → Fits × Picks part
+gets_some {A} {Fits} {Picks} gets is = subst (Gets Fits Picks) is gets
+
+pub gets_none : {A : Type 0} {Fits : Type 0} {Picks : A → Type 0} {result : Option A}
+    → Gets Fits Picks result
+    → result ≡ none
+    → Gets Fits Picks none
+gets_none {A} {Fits} {Picks} gets is = subst (Gets Fits Picks) is gets
+
+mod _ {H : Type 0} (size : ℕ) (mix : List ℕ → H → H) where
+  -- One turn of the loop over blocks
+  pub block_by : (bytes block others : List ℕ) (h h' : H)
+      → 0 < size
+      → size ≤ length bytes
+      → block ≡ take size bytes
+      → others ≡ drop size bytes
+      → h' ≡ mix block h
+      → settle size mix others h' ≡ settle size mix bytes h
+  block_by bytes block others h h' positive enough is_block is_others is_h =
+      (λ i. settle size mix (is_others i) ((is_h ∙ ap (λ it. mix it h) is_block) i))
+      ∙ sym (settle-block size mix bytes h positive enough)
+
+  -- How many bytes are left
+  pub settle-length : (bytes : List ℕ) (h : H) → length (settle size mix bytes h).rest ≡ length bytes % size
+  unfolding settle
+  settle-length bytes h =
+      length-drop (length bytes / size * size) bytes ∙ sym (mod-eq-sub-div-mul (length bytes) size)
+
+  pub left_by : (bytes rest : List ℕ) (h h' : H)
+      → 0 < size
+      → record { h = h'; rest = rest } ≡ settle size mix bytes h
+      → length rest < size
+  left_by bytes rest h h' positive is =
+      let same : length rest ≡ length bytes % size =
+        ap (λ (it : Settled H). length it.rest) is ∙ settle-length bytes h in
+      let small : length bytes % size < size = mod-lt (length bytes) positive in
+      omega (same, small)
+
+  -- `write` with too few bytes to fill the buffer
+  pub short_by : (modulus at at' len' : ℕ) (h : H) (len : ℕ) (old buffer bytes : List ℕ)
+      → length old ≡ size
+      → at + length bytes < size
+      → at' ≡ at + length bytes
+      → buffer ≡ pasted at old bytes
+      → len' ≡ (len + length bytes) % modulus
+      → record { h = h; kept = take at' buffer; len = len' }
+      ≡ more size mix modulus bytes (record { h = h; kept = take at old; len = len })
+  unfolding more
+  short_by modulus at at' len' h len old buffer bytes full few is_at is_buffer is_len =
+      let kept : take at' buffer ≡ take at old ++ bytes =
+        (λ i. take (is_at i) (is_buffer i)) ∙ pasted-front at old bytes (omega (full, few)) in
+      let all : length (take at old ++ bytes) < size =
+        omega (length-append (take at old) bytes, length-take_of_le at old (omega (full, few)), few) in
+      let none : settle size mix (take at old ++ bytes) h ≡ record { h = h; rest = take at old ++ bytes } =
+        settle-few size mix (take at old ++ bytes) h all in
+      λ i. record { h = (sym none i).h; kept = (kept ∙ ap (λ (it : Settled H). it.rest) (sym none)) i; len = is_len i }
+
+  -- The buffer is full, and its block goes in first.
+  pub filled_by : (at : ℕ) (h h' : H) (old buffer bytes first others : List ℕ)
+      → 0 < size
+      → length old ≡ size
+      → at < size
+      → size - at ≤ length bytes
+      → first ≡ take (size - at) bytes
+      → others ≡ drop (size - at) bytes
+      → buffer ≡ pasted at old first
+      → h' ≡ mix buffer h
+      → settle size mix others h' ≡ settle size mix (take at old ++ bytes) h
+  filled_by at h h' old buffer bytes first others positive full below enough is_first is_others is_buffer is_h =
+      let first_size : length first ≡ size - at = ap length is_first ∙ length-take_of_le (size - at) bytes enough in
+      let old_size : length (take at old) ≡ at = length-take_of_le at old (omega (full, below)) in
+      let block : List ℕ = take at old ++ first in
+      let is_block : buffer ≡ block = is_buffer ∙ pasted-whole at old first (omega (full, below)) (omega (first_size,
+        full, below)) in
+      let its_size : length block ≡ size = omega (length-append (take at old) first, first_size, old_size, below) in
+      let all : block ++ others ≡ take at old ++ bytes =
+        append_assoc (take at old) first others
+        ∙ ap (λ it. take at old ++ it) ((λ i. is_first i ++ is_others i) ∙ take-append-drop (size - at) bytes) in
+      block_by (block ++ others) buffer others h h' positive
+        (omega (length-append block others, its_size))
+        (is_block ∙ sym (ap (λ n. take n (block ++ others)) (sym its_size) ∙ take_left block others))
+        (sym (ap (λ n. drop n (block ++ others)) (sym its_size) ∙ drop_left block others))
+        is_h
+      ∙ ap (λ it. settle size mix it h) all
+
+  -- The end of `write`: the rest goes to the start of the buffer.
+  pub long_by : (modulus at at' len' : ℕ) (h h' : H) (len : ℕ) (old mid buffer bytes rest : List ℕ)
+      → length old ≡ size
+      → at < size
+      → at' ≡ (at + length bytes) % size
+      → record { h = h'; rest = rest } ≡ settle size mix (take at old ++ bytes) h
+      → buffer ≡ pasted 0 mid rest
+      → len' ≡ (len + length bytes) % modulus
+      → record { h = h'; kept = take at' buffer; len = len' }
+      ≡ more size mix modulus bytes (record { h = h; kept = take at old; len = len })
+  unfolding more
+  long_by modulus at at' len' h h' len old mid buffer bytes rest full below is_at is is_buffer is_len =
+      let all : length (take at old ++ bytes) ≡ at + length bytes =
+        length-append (take at old) bytes
+        ∙ ap (λ n. n + length bytes) (length-take_of_le at old (omega (full, below))) in
+      let left : length rest ≡ (at + length bytes) % size =
+        ap (λ (it : Settled H). length it.rest) is
+        ∙ settle-length (take at old ++ bytes) h
+        ∙ ap (λ n. n % size) all in
+      let place : at' ≡ 0 + length rest = omega (is_at, left) in
+      let kept : take at' buffer ≡ rest = (λ i. take (place i) (is_buffer i)) ∙ pasted-front 0 mid rest omega in
+      λ i. record { h = (is i).h; kept = (kept ∙ ap (λ (it : Settled H). it.rest) is) i; len = is_len i }

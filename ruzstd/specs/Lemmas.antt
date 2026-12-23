@@ -1,0 +1,95 @@
+-- Copyright 2026 The ruzstd-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- For callers: the cells of one symbol of an FSE table tile its states, so each state lies in exactly one cell's range
+-- (RFC 8878, 4.1.1). Measured in units of 2 ^ (L - e), a cell is one or two units wide, and this is linear.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, cond, false, inl, inr, ltb, true, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from native.Nat use add-mul, div-lt_iff_lt-mul, le-div_iff_mul-le, pow-add
+from native.Bits use two-pow-le-two-pow
+from std.Path use ap, refl, subst, sym, ◌∙◌
+from Rattle.ruzstd.specs use cell_of
+
+pub pow-pos : (n : ℕ) → zero < 2 ^ n
+pow-pos n = two-pow-le-two-pow 0 n (omega)
+
+-- Where the cell starts and how wide it is, in units.
+abbrev pub unit_of : (e p k : ℕ) → ℕ × ℕ
+unit_of e p k = cond (ltb k (2 ^ e - p)) (p - (2 ^ e - p) + 2 * k, 2) (k - (2 ^ e - p), 1)
+
+pub cell-units : (L e p k : ℕ) → e ≤ L →
+    ((cell_of L e p k).0 ≡ (unit_of e p k).0 * 2 ^ (L - e))
+    × (2 ^ (cell_of L e p k).1 ≡ (unit_of e p k).1 * 2 ^ (L - e))
+cell-units L e p k le = go (ltb k (2 ^ e - p)) refl
+  where
+    go : (b : Bool) → ltb k (2 ^ e - p) ≡ b →
+        ((cell_of L e p k).0 ≡ (unit_of e p k).0 * 2 ^ (L - e))
+        × (2 ^ (cell_of L e p k).1 ≡ (unit_of e p k).1 * 2 ^ (L - e))
+    go true t = rw (t) (refl, pow-add 2 (L - e) 1 ∙ omega)
+    go false t = rw (t) (refl, omega)
+
+-- A state lies in a cell when its unit does.
+pub in-cell : (L e p k x : ℕ) → e ≤ L →
+    (unit_of e p k).0 ≤ x / 2 ^ (L - e) → x / 2 ^ (L - e) < (unit_of e p k).0 + (unit_of e p k).1 →
+    ((cell_of L e p k).0 ≤ x) × (x < (cell_of L e p k).0 + 2 ^ (cell_of L e p k).1)
+in-cell L e p k x le lo hi =
+    let W = 2 ^ (L - e) in
+    let u = (unit_of e p k).0 in
+    let m = (unit_of e p k).1 in
+    let cu = cell-units L e p k le in
+    let a : u * W ≤ x = (le-div_iff_mul-le (pow-pos (L - e))).0 lo in
+    let b : x < (u + m) * W = (div-lt_iff_lt-mul (pow-pos (L - e))).0 hi in
+    (subst (λ t. t ≤ x) (sym cu.0) a,
+     subst (λ t. x < t) (add-mul u m W ∙ ap (λ t. u * W + t) (sym cu.1) ∙ ap (λ t. t + 2 ^ (cell_of L e p k).1) (sym cu.0)) b)
+
+-- And the other way.
+pub cell-in : (L e p k x : ℕ) → e ≤ L →
+    (cell_of L e p k).0 ≤ x → x < (cell_of L e p k).0 + 2 ^ (cell_of L e p k).1 →
+    ((unit_of e p k).0 ≤ x / 2 ^ (L - e)) × (x / 2 ^ (L - e) < (unit_of e p k).0 + (unit_of e p k).1)
+cell-in L e p k x le lo hi =
+    let W = 2 ^ (L - e) in
+    let u = (unit_of e p k).0 in
+    let m = (unit_of e p k).1 in
+    let cu = cell-units L e p k le in
+    let a : u * W ≤ x = subst (λ t. t ≤ x) cu.0 lo in
+    let b : x < (u + m) * W =
+        subst (λ t. x < t) (ap (λ t. t + 2 ^ (cell_of L e p k).1) cu.0 ∙ ap (λ t. u * W + t) cu.1 ∙ sym (add-mul u m W)) hi in
+    ((le-div_iff_mul-le (pow-pos (L - e))).1 a, (div-lt_iff_lt-mul (pow-pos (L - e))).1 b)
+
+-- Each state of the table lies in the range of some cell of the symbol.
+pub cell-covers : (L e p x : ℕ) → e ≤ L → 1 ≤ p → p ≤ 2 ^ e → 2 ^ e < 2 * p → x < 2 ^ L →
+    (k : ℕ) × (k < p) × ((cell_of L e p k).0 ≤ x) × (x < (cell_of L e p k).0 + 2 ^ (cell_of L e p k).1)
+cell-covers L e p x le one pe ep xl =
+    let W = 2 ^ (L - e) in
+    let E = 2 ^ e in
+    let d = E - p in
+    let q = x / W in
+    let total : 2 ^ L ≡ E * W = ap (λ n. 2 ^ n) (omega) ∙ pow-add 2 e (L - e) in
+    let qlt : q < E = (div-lt_iff_lt-mul (pow-pos (L - e))).1 (subst (λ t. x < t) total xl) in
+    let cases : (q < p - d) ⊎ (p - d ≤ q) = omega in
+    elim cases [
+      | inl small ↦
+          let k = d + q in
+          let lo : (unit_of e p k).0 ≤ q = grind in
+          let hi : q < (unit_of e p k).0 + (unit_of e p k).1 = grind in
+          let c = in-cell L e p k x le lo hi in
+          (k, omega, c.0, c.1)
+      | inr big ↦
+          let k = (q - (p - d)) / 2 in
+          let lo : (unit_of e p k).0 ≤ q = grind in
+          let hi : q < (unit_of e p k).0 + (unit_of e p k).1 = grind in
+          let c = in-cell L e p k x le lo hi in
+          (k, omega, c.0, c.1)
+    ]
+
+-- And in the range of only one.
+pub cell-once : (L e p x k j : ℕ) → e ≤ L → p ≤ 2 ^ e → 2 ^ e < 2 * p → k < p → j < p →
+    (cell_of L e p k).0 ≤ x → x < (cell_of L e p k).0 + 2 ^ (cell_of L e p k).1 →
+    (cell_of L e p j).0 ≤ x → x < (cell_of L e p j).0 + 2 ^ (cell_of L e p j).1 →
+    k ≡ j
+cell-once L e p x k j le pe ep kp jp a b c d =
+    let one = cell-in L e p k x le a b in
+    let two = cell-in L e p j x le c d in
+    grind (one.0, one.1, two.0, two.1)

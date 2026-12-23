@@ -1,0 +1,186 @@
+// Copyright 2026 The ruzstd-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! A decoder of Zstandard (RFC 8878), with the interface of the Rust crate `ruzstd`: `FrameDecoder::decode_all`
+//! decodes the frames of a slice into another slice.
+//!
+//! For any input, decoding ends, nothing panics or overflows, nothing is written outside the output, and no match
+//! reaches before the start of its frame. Dictionaries and the encoder are missing.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from native.List use drop, take };
+
+pub mod bits;
+pub mod block;
+pub mod frame;
+pub mod fse;
+pub mod huff;
+
+use block::Scratch;
+
+/// What is wrong with a compressed text.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum Error {
+    /// The input ends inside a frame.
+    Truncated,
+    /// A frame starts with neither the magic number of Zstandard nor that of a skippable frame.
+    BadMagicNumber,
+    /// The reserved bit of a frame header is set.
+    ReservedBit,
+    /// The frame needs a dictionary.
+    DictNotProvided,
+    /// The frame's window is 3.75 TiB or more.
+    WindowTooBig,
+    /// The frame's window is larger than the decoder allows.
+    WindowSizeTooBig,
+    /// A block has the reserved type.
+    ReservedBlock,
+    /// A block is larger than 128 KiB or than the window.
+    BlockTooBig,
+    /// The header of the literals is cut short, or says more than the block has.
+    LiteralsHeader,
+    /// The weights of a Huffman table are wrong.
+    HuffmanWeights,
+    /// The literals reuse a Huffman table, and there is none.
+    NoHuffmanTable,
+    /// A stream ends with more than 8 bits of padding.
+    ExtraPadding,
+    /// The four streams of literals don't fit the block, or one doesn't end where it should.
+    LiteralStreams,
+    /// The literals aren't as many as their header says, or the sequences need more.
+    LiteralCount,
+    /// The counts of an FSE table are cut short.
+    FseCounts,
+    /// The accuracy of an FSE table is too high.
+    FseAccuracy,
+    /// An FSE table has too many symbols.
+    FseSymbols,
+    /// The header of the sequences is cut short.
+    SequencesHeader,
+    /// A table of sequences is missing or wrong.
+    SequenceTables,
+    /// A code of a sequence is out of range.
+    SequenceCodes,
+    /// The bits of the sequences don't end where they should.
+    SequenceBits,
+    /// A sequence has the offset 0.
+    ZeroOffset,
+    /// A match reaches before the start of its frame.
+    OffsetTooBig,
+    /// The output is too small.
+    TargetTooSmall,
+    /// The checksum of a frame isn't that of its content.
+    ChecksumMismatch,
+    /// A frame's content isn't as long as its header says.
+    ContentSizeMismatch,
+}
+
+/// The largest window that a `FrameDecoder` allows unless told otherwise: 128 MiB.
+pub const DEFAULT_MAX_WINDOW_SIZE: u64 = 1024 * 1024 * 128;
+
+/// Decodes frames.
+#[derive(Drop)]
+pub struct FrameDecoder {
+    scratch: Scratch,
+    max_window_size: u64,
+}
+
+impl FrameDecoder {
+    pub fn new() -> FrameDecoder {
+        FrameDecoder { scratch: Scratch::new(), max_window_size: DEFAULT_MAX_WINDOW_SIZE }
+    }
+
+    /// Allows windows of at most this size, or of 3.75 TiB if it is more.
+    pub fn set_max_window_size(&mut self, max_window_size: u64) {
+        self.max_window_size = if max_window_size < frame::MAX_WINDOW { max_window_size } else { frame::MAX_WINDOW };
+    }
+
+    pub fn max_window_size(&self) -> u64 {
+        self.max_window_size
+    }
+
+    /// Decodes every frame of `input` into the start of `output`, and gives the number of bytes. Skippable frames are
+    /// skipped.
+    pub fn decode_all(&mut self, input: &[u8], output: &mut [u8]) -> Result<usize, Error>
+        ensures {
+            (length output.new ≡ length output.old) × ((n : ℕ) → result ≡ Ok n → n ≤ length output.old)
+        }
+    {
+        frame::all(&mut self.scratch, input, output, self.max_window_size)
+    }
+}
+
+/// Decodes every frame of `input` into a new `Vec` of at most `limit` bytes.
+pub fn decode_to_vec(input: &[u8], limit: usize) -> Result<Vec<u8>, Error>
+    ensures { (v : List ℕ) → result ≡ Ok v → length v ≤ limit }
+{
+    let mut out: Vec<u8> = Vec::new();
+    out.resize(limit, 0);
+    let mut d = FrameDecoder::new();
+    match d.decode_all(input, out.as_mut_slice()) {
+        Ok(n) => {
+            out.truncate(n);
+            Ok(out)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Decodes the first frame of a slice and hands its bytes out in pieces, as `std::io::Read` does.
+///
+/// The crate's `StreamingDecoder` reads its source as it goes and keeps only a window; this one decodes the frame
+/// into memory first, at most `limit` bytes, so it needs that much memory.
+#[derive(Drop)]
+pub struct StreamingDecoder {
+    out: Vec<u8>,
+    pos: usize,
+    used: usize,
+
+    ghost within: { pos ≤ length out },
+}
+
+impl StreamingDecoder {
+    /// Decodes the first frame of `input`, after any skippable frames, into at most `limit` bytes.
+    pub fn new(input: &[u8], limit: usize) -> Result<StreamingDecoder, Error> {
+        let mut out: Vec<u8> = Vec::new();
+        out.resize(limit, 0);
+        let mut sc = Scratch::new();
+        match frame::first(&mut sc, input, out.as_mut_slice(), DEFAULT_MAX_WINDOW_SIZE) {
+            Ok((used, n)) => {
+                out.truncate(n);
+                Ok(StreamingDecoder { out: out, pos: 0, used: used })
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Copies the next bytes of the frame to the start of `buf`, as many as fit, and gives their number; 0 at the
+    /// end.
+    pub fn read(&mut self, buf: &mut [u8]) -> usize
+        ensures {
+            (self.new.out ≡ self.old.out) × (result ≡ min (length buf.old) (length self.old.out - self.old.pos))
+            × (self.new.pos ≡ self.old.pos + result)
+            × (buf.new ≡ take result (drop self.old.pos self.old.out) ++ drop result buf.old)
+        }
+    {
+        let left = self.out.len() - self.pos;
+        let n = if buf.len() < left { buf.len() } else { left };
+        buf[..n].copy_from_slice(&self.out[self.pos..self.pos + n]);
+        self.pos += n;
+        n
+    }
+
+    /// How many bytes of the frame are still to be read.
+    pub fn remaining(&self) -> usize
+        ensures { result ≡ length self.now.out - self.now.pos }
+    {
+        self.out.len() - self.pos
+    }
+
+    /// How many bytes of the input the frame took, skippable frames before it included.
+    pub fn input_used(&self) -> usize {
+        self.used
+    }
+}

@@ -1,0 +1,37 @@
+-- Copyright 2026 The ruzstd-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The answers to the goals that the default tactic leaves.
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_powers
+from native.List use elements, lengths
+from std.List use append-nil, append_assoc
+
+pub mod Back
+pub mod Bits
+pub mod Copy
+pub mod Fse
+pub mod Huff
+pub mod Steps
+
+pub from Rattle.ruzstd.crate.proofs.Steps use
+    fse-baseline-returns-clause-exact,
+    impl-StreamingDecoder-read-returns,
+    block-extra-returns-clause-unnamed-2,
+    huff-build_table-bits-preserved, huff-build_table-fill-init, huff-build_table-fill-preserved,
+    huff-build_table-syms-preserved, huff-build_table-returns-clause-code,
+    block-lit_header-returns-then-len-eq0, block-lit_header-returns-then-len-len, block-lit_header-returns-then-len-len-2, block-lit_header-returns,
+    bits-impl-Back-refill-fill-preserved, bits-impl-Back-pad-returns, bits-impl-Back-take-returns,
+    bits-impl-Back-pad-invariant_of-self, block-copy_match-chunks-init, block-copy_match-chunks-preserved,
+    block-copy_match-returns,
+    frame-header-returns-then-at-n, frame-header-returns-then-desc-eq1, frame-header-returns-then-n-at, frame-header-returns-then-n-dict_len, frame-header-returns-then-n-fcs_len, frame-header-returns-then-w-ge4123168604160, frame-header-returns
+
+from Rattle.ruzstd.crate.proofs.Bits use div-lt-pow, le_at-down
+from Rattle.ruzstd.crate.proofs.Huff use
+    take-set-snoc, replicate-snoc, lens_of-step, group-step, canon_from-step
+from Rattle.ruzstd.crate.proofs.Back use back-zero, back-refill, back-pad, back-front, back-rest, back-lt
+
+pub ruleset default_tactic = (auto, with_elements, with_powers, append-nil, append_assoc, div-lt-pow, le_at-down, back-zero, back-refill, back-pad, back-front, back-rest, back-lt, take-set-snoc, replicate-snoc, lens_of-step,
+    group-step, canon_from-step)

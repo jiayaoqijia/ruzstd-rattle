@@ -1,0 +1,35 @@
+-- Copyright 2026 The ruzstd-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The laws that the table of a Huffman code is built by.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, eqb, length, ltb, true, false, ℕ, ◌%◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌,
+    ◌≤◌, ◌⊎◌, inl, inr
+from native.List use elements, ext_get_or, get_or, lengths, replicate, set, take
+from std.List use append-nil, append_assoc
+from std.Path use ap, refl, sym, ◌∙◌
+from Rattle.ruzstd.specs use canon_from, group, lens_of, nb_of
+
+-- A write at the end of a prefix grows it by one.
+pub take-set-snoc : (i x : ℕ) (l : List ℕ) → i < length l → take (i + 1) (set l i x) ≡ take i l ++ [ x ]
+take-set-snoc i x l h = ext_get_or 0 _ _ (grind lengths) (λ j lt. grind (elements, lengths))
+
+-- One more of the same.
+pub replicate-snoc : (k x : ℕ) → replicate (k + 1) x ≡ replicate k x ++ [ x ]
+replicate-snoc k x = ext_get_or 0 _ _ (grind lengths) (λ j lt. grind (elements, lengths))
+
+pub lens_of-step : (w : List ℕ) (max i : ℕ) → lens_of w max (i + 1) ≡ lens_of w max i ++ [ nb_of (get_or w i 0) max ]
+lens_of-step w max i = let e : i + 1 ≡ suc i = omega in ap (lens_of w max) e
+
+pub group-step : (lens : List ℕ) (size b s : ℕ)
+    → group lens size b (s + 1) ≡ group lens size b s ++ cond (eqb (get_or lens s 0) b) (replicate size (s + 256 * b)) []
+group-step lens size b s = let e : s + 1 ≡ suc s = omega in ap (group lens size b) e
+
+pub canon_from-step : (lens : List ℕ) (max j : ℕ)
+    → canon_from lens max (j + 1) ≡ canon_from lens max j ++ group lens (2 ^ j) (max - j) (length lens)
+canon_from-step lens max j = let e : j + 1 ≡ suc j = omega in ap (canon_from lens max) e
+
+pub replicate-nil : (c : ℕ) → replicate 0 c ≡ []
+replicate-nil c = ext_get_or 0 _ _ (grind lengths) (λ j lt. absurd (grind (lt, lengths)))

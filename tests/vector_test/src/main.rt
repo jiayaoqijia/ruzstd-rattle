@@ -1,0 +1,163 @@
+// Copyright 2026 The ruzstd-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Reads the file named on the command line, which tests/oracle wrote, decodes each case with the port, and compares
+// what it gives with what the crate and the reference zstd gave. The first lines of tests/oracle say how to read the
+// file.
+//
+// Where the crate and the reference agree, the port has to agree with both. Where they don't, it has to agree with one
+// of them, and the counts at the end say with which.
+
+#![targets("x86_64-linux")]
+
+use ruzstd::{Error, FrameDecoder};
+use twox_hash::XxHash64;
+
+fn le(data: &[u8], at: usize, n: usize) -> u64 {
+    let mut v: u64 = 0;
+    let mut k = n;
+    while k > 0 {
+        k -= 1;
+        let i = at.wrapping_add(k);
+        if i < data.len() {
+            v = v.wrapping_mul(256).wrapping_add(data[i] as u64);
+        }
+    }
+    v
+}
+
+// An answer: whether it decoded, the length of the output and its hash.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Answer {
+    ok: bool,
+    len: u64,
+    hash: u64,
+}
+
+fn answer(data: &[u8], at: usize) -> Answer {
+    Answer { ok: at < data.len() && data[at] == 1, len: le(data, at.wrapping_add(1), 4), hash: le(data, at.wrapping_add(5), 8) }
+}
+
+fn name(e: Error) -> &'static str {
+    match e {
+        Error::Truncated => "Truncated",
+        Error::BadMagicNumber => "BadMagicNumber",
+        Error::ReservedBit => "ReservedBit",
+        Error::DictNotProvided => "DictNotProvided",
+        Error::WindowTooBig => "WindowTooBig",
+        Error::WindowSizeTooBig => "WindowSizeTooBig",
+        Error::ReservedBlock => "ReservedBlock",
+        Error::BlockTooBig => "BlockTooBig",
+        Error::LiteralsHeader => "LiteralsHeader",
+        Error::HuffmanWeights => "HuffmanWeights",
+        Error::NoHuffmanTable => "NoHuffmanTable",
+        Error::ExtraPadding => "ExtraPadding",
+        Error::LiteralStreams => "LiteralStreams",
+        Error::LiteralCount => "LiteralCount",
+        Error::FseCounts => "FseCounts",
+        Error::FseAccuracy => "FseAccuracy",
+        Error::FseSymbols => "FseSymbols",
+        Error::SequencesHeader => "SequencesHeader",
+        Error::SequenceTables => "SequenceTables",
+        Error::SequenceCodes => "SequenceCodes",
+        Error::SequenceBits => "SequenceBits",
+        Error::ZeroOffset => "ZeroOffset",
+        Error::OffsetTooBig => "OffsetTooBig",
+        Error::TargetTooSmall => "TargetTooSmall",
+        Error::ChecksumMismatch => "ChecksumMismatch",
+        Error::ContentSizeMismatch => "ContentSizeMismatch",
+    }
+}
+
+#[unconfined]
+fn main() {
+    let path = match std::env::args().nth(1) {
+        Some(path) => path,
+        None => {
+            println!("name the file that tests/oracle wrote");
+            std::process::exit(2);
+        }
+    };
+    let data = match std::fs::read(&path) {
+        Ok(data) => data,
+        Err(_) => {
+            println!("cannot read {}", path);
+            std::process::exit(2);
+        }
+    };
+    let mut out: Vec<u8> = vec![0; 4 << 20];
+    let mut dec = FrameDecoder::new();
+    let mut passed: u64 = 0;
+    let mut failed: u64 = 0;
+    let mut with_crate: u64 = 0;
+    let mut with_neither: u64 = 0;
+    let mut with_reference: u64 = 0;
+    let mut at = 0;
+    while at < data.len() {
+        let nl = data[at] as usize;
+        let label = String::from_utf8_lossy(&data[(at + 1).min(data.len())..(at + 1 + nl).min(data.len())]).to_string();
+        let il = le(&data, at + 1 + nl, 4) as usize;
+        let start = (at + 5 + nl).min(data.len());
+        let end = start + il.min(data.len() - start);
+        let input = &data[start..end];
+        let by_crate = answer(&data, end);
+        let by_reference = answer(&data, end + 13);
+        at = end + 26;
+        let (port, err) = match dec.decode_all(input, out.as_mut_slice()) {
+            Ok(n) => (Answer { ok: true, len: n as u64, hash: XxHash64::oneshot(0, &out[..n]) }, ""),
+            Err(e) => (Answer { ok: false, len: 0, hash: 0 }, name(e)),
+        };
+        let same = |a: Answer, b: Answer| a.ok == b.ok && (!a.ok || (a.len == b.len && a.hash == b.hash));
+        let good = if same(by_crate, by_reference) {
+            same(port, by_crate)
+        } else if same(port, by_crate) {
+            with_crate = with_crate.wrapping_add(1);
+            if with_crate <= 10 {
+                println!(
+                    "as the crate, not the reference: case {}, {} (the port {}, the reference {})",
+                    passed,
+                    label,
+                    if port.ok { "decodes" } else { err },
+                    if by_reference.ok { "decodes" } else { "refuses" }
+                );
+            }
+            true
+        } else if same(port, by_reference) {
+            with_reference = with_reference.wrapping_add(1);
+            if with_reference <= 10 {
+                println!("as the reference, not the crate: {} ({})", label, if port.ok { "decodes" } else { err });
+            }
+            true
+        } else if !port.ok && by_crate.ok && by_reference.ok {
+            // The crate and the reference decode it to different contents: a stream that the RFC calls faulty.
+            with_neither = with_neither.wrapping_add(1);
+            println!("refused, where the crate and the reference differ: case {}, {} ({})", passed, label, err);
+            true
+        } else {
+            false
+        };
+        if good {
+            passed = passed.wrapping_add(1);
+        } else {
+            failed = failed.wrapping_add(1);
+            if failed <= 20 {
+                println!(
+                    "wrong: {}: the port {} {}, the crate {}, the reference {}",
+                    label,
+                    if port.ok { "decodes" } else { "refuses" },
+                    err,
+                    if by_crate.ok { "decodes" } else { "refuses" },
+                    if by_reference.ok { "decodes" } else { "refuses" }
+                );
+            }
+        }
+    }
+    println!(
+        "where the crate and the reference differ, the port went with the crate {} times, with the reference {}, and refused {} where both decode",
+        with_crate, with_reference, with_neither
+    );
+    println!("vector_test: {} passed, {} failed", passed, failed);
+    if failed > 0 {
+        std::process::exit(1);
+    }
+}

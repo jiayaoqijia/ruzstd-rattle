@@ -1,0 +1,190 @@
+-- Copyright 2026 The ruzstd-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the decoder computes, piece by piece, as RFC 8878 defines it and the crate reads it.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, eqb, false, leb, length, ltb, not, true, ℕ, ◌%◌, ◌*◌,
+    ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌&&◌, ◌||◌
+from native.List use get_or, replicate
+pub mod Lemmas
+
+from Rattle.ruzstd.types use Error, LiteralsHeader, ReservedBit, Truncated, WindowTooBig, bits-Back, block-LitHeader, frame-Header
+
+-- How many bits a backward reader has read: those that it took from the stream, less those still waiting in its
+-- word, plus those past the start.
+abbrev pub consumed : bits-Back → ℕ
+consumed r = 8 * (r.len - r.idx) + r.zeros - r.nb
+
+-- What a backward reader keeps: its word holds `nb` bits, and it has read no more than its stream and the zeros
+-- past it.
+abbrev pub fits : bits-Back → Type 0
+fits r =
+    (r.idx ≤ r.len) × (r.len ≤ 1048576) × (r.nb ≤ 64) × (r.acc < 2 ^ r.nb) × (r.nb ≤ 8 * (r.len - r.idx) + r.zeros)
+    × (r.zeros ≤ 4294967296)
+
+-- What a match of `m` bytes at distance `off` makes of the output `xs`: each byte is the byte `off` places before it,
+-- copied one at a time, so a match may copy bytes that it has just written (RFC 8878, 3.1.1.4).
+abbrev pub grow : List ℕ → ℕ → ℕ → List ℕ
+grow xs off zero = xs
+grow xs off (suc m) = grow (xs ++ [ get_or xs (length xs - off) 0 ]) off m
+
+-- The offset that a sequence means (RFC 8878, 3.1.2.5): a value past 3 is a new offset, plus 3; the values 1 to 3
+-- name the repeat offsets, shifted by one when the sequence has no literals, where 3 means the first one less 1. The
+-- value 0 is no offset, which is an error.
+abbrev pub repeat : ℕ → ℕ → List ℕ → ℕ
+repeat of ll h =
+    cond (ltb 3 of) (of - 3)
+      (cond (eqb of 0) 0
+        (cond (ltb 0 ll) (get_or h (of - 1) 0)
+          (cond (eqb of 3) (get_or h 0 0 - 1) (get_or h of 0))))
+
+-- The repeat offsets after a sequence of offset `a`: the first stays first if it was named with literals; the second
+-- moves in front of it; any other goes in front, and the last drops out.
+abbrev pub shift : ℕ → ℕ → List ℕ → ℕ → List ℕ
+shift of ll h a =
+    cond (ltb 0 ll && eqb of 1) h
+      (cond ((ltb 0 ll && eqb of 2) || (eqb ll 0 && eqb of 1))
+        [ a, get_or h 0 0, get_or h 2 0 ]
+        [ a, get_or h 0 0, get_or h 1 0 ])
+
+-- ---- The header of a frame (RFC 8878, 3.1.1.1), read as the crate reads it.
+
+-- The number of `n` bytes from place `at`, the first byte lowest.
+abbrev pub le_at : List ℕ → ℕ → ℕ → ℕ
+le_at bs at zero = 0
+le_at bs at (suc n) = get_or bs at 0 + 256 * le_at bs (suc at) n
+
+-- How many bytes the identifier of the dictionary takes, from the two lowest bits of the descriptor.
+abbrev pub dict_len : ℕ → ℕ
+dict_len desc = cond (eqb (desc % 4) 0) 0 (cond (eqb (desc % 4) 1) 1 (cond (eqb (desc % 4) 2) 2 4))
+
+-- How many bytes the content size takes, from the two highest bits; with none of them set, one byte if the frame is
+-- a single segment.
+abbrev pub fcs_len : ℕ → ℕ
+fcs_len desc =
+    cond (eqb (desc / 64) 0) (cond (eqb (desc / 32 % 2) 1) 1 0)
+      (cond (eqb (desc / 64) 1) 2 (cond (eqb (desc / 64) 2) 4 8))
+
+-- The window of a frame that isn't a single segment, from its descriptor byte: 2^(10 + exponent), and an eighth of
+-- that for each step of the mantissa.
+abbrev pub window_of : ℕ → ℕ
+window_of wd = (8 + wd % 8) * 2 ^ (7 + wd / 8)
+
+-- No window is as large as 3.75 TiB.
+abbrev pub max_window : ℕ
+max_window = 2 ^ 41 + 7 * 2 ^ 38
+
+-- The content size, from its raw number: two bytes count from 256.
+abbrev pub fcs_of : ℕ → ℕ → Option ℕ
+fcs_of len raw = cond (eqb len 0) None (cond (eqb len 2) (Some (raw + 256)) (Some raw))
+
+-- The header that starts at place `at` of `bs`, after the magic number, or why there is none: the input ends inside
+-- it, or its window is too large.
+unfoldable pub header_of : List ℕ → ℕ → Result frame-Header Error
+header_of bs at =
+    cond (leb (length bs) at) (Err Truncated)
+      (let desc = get_or bs at 0 in
+       cond (eqb (desc / 8 % 2) 1) (Err ReservedBit)
+       (let single = eqb (desc / 32 % 2) 1 in
+        cond (not single && leb (length bs) (at + 1)) (Err Truncated)
+          (let p = cond single (at + 1) (at + 2) in
+           cond (ltb (length bs - p) (dict_len desc)) (Err Truncated)
+             (let q = p + dict_len desc in
+              cond (ltb (length bs - q) (fcs_len desc)) (Err Truncated)
+                (let fcs = fcs_of (fcs_len desc) (le_at bs q (fcs_len desc)) in
+                 let window = window_of (get_or bs (at + 1) 0) in
+                 cond (not single && leb max_window window) (Err WindowTooBig)
+                   (Ok (record {
+                     window = cond single (elim fcs [ None ↦ 0 | Some f ↦ f ]) window;
+                     fcs = fcs;
+                     checksum = eqb (desc / 4 % 2) 1;
+                     dict = le_at bs p (dict_len desc);
+                     len = q + fcs_len desc - at;
+                   })))))))
+
+-- ---- The cells of an FSE table (RFC 8878, 4.1.1)
+
+-- The `k`-th state, in order, of a symbol that has `p` of the `2 ^ L` states of a table, where `2 ^ e` is the
+-- smallest power of two at least `p`: where its next state starts, and how many bits it reads. The first `2 ^ e - p`
+-- states read one bit more and start after the others.
+abbrev pub cell_of : (L e p k : ℕ) → ℕ × ℕ
+cell_of L e p k =
+    cond (ltb k (2 ^ e - p)) ((p - (2 ^ e - p) + 2 * k) * 2 ^ (L - e), L - e + 1) ((k - (2 ^ e - p)) * 2 ^ (L - e), L - e)
+
+-- ---- The backward bit stream (RFC 8878, 4.1)
+
+-- Bit `j` of a stream that is read from its end: the highest bit of the last byte first, then down to the lowest bit
+-- of the first byte, and zeros past it.
+abbrev pub bit_at : List ℕ → ℕ → ℕ
+bit_at src j =
+    cond (ltb j (8 * length src)) (get_or src (length src - 1 - j / 8) 0 / 2 ^ (7 - j % 8) % 2) 0
+
+-- The `n` bits after the first `c`, as a number, the first bit highest.
+unfoldable pub back : List ℕ → ℕ → ℕ → ℕ
+back src c zero = 0
+back src c (suc n) = back src c n * 2 + bit_at src (c + n)
+
+-- A reader of `src` that holds the bits that come next: its word is the `nb` bits after those that it has read, and
+-- it pads with zeros only once it has taken every byte.
+abbrev pub holds : List ℕ → bits-Back → Type 0
+holds src r = (r.len ≡ length src) × ((0 < r.zeros) → r.idx ≡ 0) × (r.acc ≡ back src (consumed r) r.nb)
+
+-- ---- The header of the literals (RFC 8878, 3.1.1.3.1.1)
+
+-- The header at the start of `raw`: the kind in the two lowest bits of the first byte, the size format in the next
+-- two, and then the number of literals and, for Huffman literals, the size of their bytes, in 1 to 5 bytes. It is an
+-- error if `raw` ends inside it.
+unfoldable pub lit_header_of : List ℕ → Result block-LitHeader Error
+lit_header_of raw =
+    cond (eqb (length raw) 0) (Err LiteralsHeader)
+      (let b0 = get_or raw 0 0 in
+       let b1 = get_or raw 1 0 in
+       let b2 = get_or raw 2 0 in
+       let b3 = get_or raw 3 0 in
+       let b4 = get_or raw 4 0 in
+       let kind = b0 % 4 in
+       let sf = b0 / 4 % 4 in
+       cond (ltb kind 2)
+         (let len = cond (eqb sf 1) 2 (cond (eqb sf 3) 3 1) in
+          cond (ltb (length raw) len) (Err LiteralsHeader)
+            (let regen = cond (eqb sf 1) (b0 / 16 + b1 * 16) (cond (eqb sf 3) (b0 / 16 + b1 * 16 + b2 * 4096) (b0 / 8)) in
+             Ok (record { kind = kind; regen = regen; size = cond (eqb kind 1) 1 regen; four = false; len = len })))
+         (let len = cond (eqb sf 2) 4 (cond (eqb sf 3) 5 3) in
+          cond (ltb (length raw) len) (Err LiteralsHeader)
+            (Ok (record {
+              kind = kind;
+              regen = cond (eqb sf 2) (b0 / 16 + b1 * 16 + b2 % 4 * 4096)
+                        (cond (eqb sf 3) (b0 / 16 + b1 * 16 + b2 % 64 * 4096) (b0 / 16 + b1 % 64 * 16));
+              size = cond (eqb sf 2) (b2 / 4 + b3 * 64) (cond (eqb sf 3) (b2 / 64 + b3 * 4 + b4 * 1024) (b1 / 64 + b2 * 4));
+              four = not (eqb sf 0);
+              len = len;
+            }))))
+
+-- ---- Huffman codes (RFC 8878, 4.2.1)
+
+-- The length of the code of a symbol of weight `w`, when the longest is `max`: a weight of 0 has no code.
+abbrev pub nb_of : ℕ → ℕ → ℕ
+nb_of w max = cond (ltb 0 w && leb w max) (max + 1 - w) 0
+
+-- The lengths of the codes of the first `n` symbols, from their weights.
+abbrev pub lens_of : List ℕ → ℕ → ℕ → List ℕ
+lens_of w max zero = []
+lens_of w max (suc n) = lens_of w max n ++ [ nb_of (get_or w n 0) max ]
+
+-- The cells of the codes of length `b` among the first `s` symbols, in their order, `size` cells for each: a cell
+-- holds its symbol and, above it, the length of its code.
+abbrev pub group : List ℕ → ℕ → ℕ → ℕ → List ℕ
+group lens size b zero = []
+group lens size b (suc s) = group lens size b s ++ cond (eqb (get_or lens s 0) b) (replicate size (s + 256 * b)) []
+
+-- The codes of the lengths `max` down to `max - j + 1`: a code of length `max - i` takes `2 ^ i` cells.
+abbrev pub canon_from : List ℕ → ℕ → ℕ → List ℕ
+canon_from lens max zero = []
+canon_from lens max (suc j) = canon_from lens max j ++ group lens (2 ^ j) (max - j) (length lens)
+
+-- The decoding table of the canonical prefix code with these lengths: the longest codes first, and among codes of
+-- one length the symbols in order. Its `2 ^ max` cells are indexed by the next `max` bits of the stream.
+abbrev pub canon : List ℕ → ℕ → List ℕ
+canon lens max = canon_from lens max max

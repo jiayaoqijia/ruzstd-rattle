@@ -1,0 +1,217 @@
+-- Copyright 2026 The twox-hash-rattle Authors
+-- Copyright 2026 The murmur3-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- xxHash specification 0.2.0, sections XXH32 and XXH64.
+-- Each complete stripe updates four accumulators. `large` records whether this has
+-- happened even once, independently of the low 64 bits of the input length.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from Rattle.core.specs.Numbers.Bits use of_little_endian
+from native.List use drop, length, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+
+pub record Acc : Type 0 where
+  pub seed : ℕ
+  pub large : Bool
+  pub a : ℕ
+  pub b : ℕ
+  pub c : ℕ
+  pub d : ℕ
+
+abbrev pub add32 : ℕ → ℕ → ℕ
+add32 x y = (x + y) % 2 ^ 32
+
+abbrev pub mul32 : ℕ → ℕ → ℕ
+mul32 x y = x * y % 2 ^ 32
+
+-- `(x << r) | (x >> (32 - r))`
+abbrev pub rotl32 : (x r : ℕ) → ℕ
+rotl32 x r = (x * 2 ^ r + x / 2 ^ (32 - r)) % 2 ^ 32
+
+abbrev pub add64 : ℕ → ℕ → ℕ
+add64 x y = (x + y) % 2 ^ 64
+
+abbrev pub mul64 : ℕ → ℕ → ℕ
+mul64 x y = x * y % 2 ^ 64
+
+abbrev pub rotl64 : (x r : ℕ) → ℕ
+rotl64 x r = (x * 2 ^ r + x / 2 ^ (64 - r)) % 2 ^ 64
+
+-- Consume full blocks in order. Also used on the words in the final partial stripe.
+unfoldable pub body : {H : Type 0} (size : ℕ) (mix : List ℕ → H → H) (nblocks : ℕ) → List ℕ → H → H
+body size mix zero _ h = h
+body size mix (suc n) key h = body size mix n (drop size key) (mix (take size key) h)
+
+pub record Settled (H : Type 0) : Type 0 where
+  pub h : H
+  pub rest : List ℕ
+
+unfoldable pub settle : {H : Type 0} (size : ℕ) (mix : List ℕ → H → H) → List ℕ → H → Settled H
+settle size mix bytes h =
+    let nblocks : ℕ = length bytes / size in
+    record { h = body size mix nblocks bytes h; rest = drop (nblocks * size) bytes }
+
+-- XXH32
+
+abbrev pub p32_1 : ℕ
+p32_1 = 0x9e3779b1
+
+abbrev pub p32_2 : ℕ
+p32_2 = 0x85ebca77
+
+abbrev pub p32_3 : ℕ
+p32_3 = 0xc2b2ae3d
+
+abbrev pub p32_4 : ℕ
+p32_4 = 0x27d4eb2f
+
+abbrev pub p32_5 : ℕ
+p32_5 = 0x165667b1
+
+unfoldable pub init32 : ℕ → Acc
+init32 seed = record {
+  seed = seed; large = false;
+  a = add32 (add32 seed p32_1) p32_2;
+  b = add32 seed p32_2;
+  c = seed;
+  d = (seed + 2 ^ 32 - p32_1) % 2 ^ 32;
+}
+
+unfoldable pub round32 : ℕ → ℕ → ℕ
+round32 acc lane = mul32 (rotl32 (add32 acc (mul32 lane p32_2)) 13) p32_1
+
+abbrev pub lane32 : ℕ → List ℕ → ℕ
+lane32 index bytes = of_little_endian (take 4 (drop (4 * index) bytes))
+
+unfoldable pub stripe32 : List ℕ → Acc → Acc
+stripe32 bytes h = record h {
+  large = true;
+  a = round32 h.a (lane32 0 bytes);
+  b = round32 h.b (lane32 1 bytes);
+  c = round32 h.c (lane32 2 bytes);
+  d = round32 h.d (lane32 3 bytes);
+}
+
+unfoldable pub sum32 : Acc → ℕ
+sum32 h =
+    add32 (add32 (add32 (rotl32 h.a 1) (rotl32 h.b 7)) (rotl32 h.c 12)) (rotl32 h.d 18)
+
+unfoldable pub four32 : List ℕ → ℕ → ℕ
+four32 bytes x = mul32 (rotl32 (add32 x (mul32 (of_little_endian bytes) p32_3)) 17) p32_4
+
+unfoldable pub byte32 : ℕ → ℕ → ℕ
+byte32 x b = mul32 (rotl32 (add32 x (mul32 b p32_5)) 11) p32_1
+
+abbrev pub last32 : ℕ → List ℕ → ℕ
+last32 x [] = x
+last32 x (b ∷ bs) = last32 (byte32 x b) bs
+
+unfoldable pub avalanche32 : ℕ → ℕ
+avalanche32 x =
+    let y : ℕ = mul32 (bit_xor x (x / 2 ^ 15)) p32_2 in
+    let z : ℕ = mul32 (bit_xor y (y / 2 ^ 13)) p32_3 in
+    bit_xor z (z / 2 ^ 16)
+
+unfoldable pub base32 : Acc → ℕ
+base32 h = cond h.large (sum32 h) (add32 h.seed p32_5)
+
+unfoldable pub end32 : Acc → ℕ → List ℕ → ℕ
+end32 h len tail =
+    let x : ℕ = add32 (base32 h) (len % 2 ^ 32) in
+    let narrow : Settled ℕ = settle 4 four32 tail x in
+    avalanche32 (last32 narrow.h narrow.rest)
+
+unfoldable pub xxh32 : ℕ → List ℕ → ℕ
+xxh32 seed bytes =
+    let stripes : Settled Acc = settle 16 stripe32 bytes (init32 seed) in
+    end32 stripes.h (length bytes) stripes.rest
+
+-- XXH64
+
+abbrev pub p64_1 : ℕ
+p64_1 = 0x9e3779b185ebca87
+
+abbrev pub p64_2 : ℕ
+p64_2 = 0xc2b2ae3d27d4eb4f
+
+abbrev pub p64_3 : ℕ
+p64_3 = 0x165667b19e3779f9
+
+abbrev pub p64_4 : ℕ
+p64_4 = 0x85ebca77c2b2ae63
+
+abbrev pub p64_5 : ℕ
+p64_5 = 0x27d4eb2f165667c5
+
+unfoldable pub init64 : ℕ → Acc
+init64 seed = record {
+  seed = seed; large = false;
+  a = add64 (add64 seed p64_1) p64_2;
+  b = add64 seed p64_2;
+  c = seed;
+  d = (seed + 2 ^ 64 - p64_1) % 2 ^ 64;
+}
+
+unfoldable pub round64 : ℕ → ℕ → ℕ
+round64 acc lane = mul64 (rotl64 (add64 acc (mul64 lane p64_2)) 31) p64_1
+
+abbrev pub lane64 : ℕ → List ℕ → ℕ
+lane64 index bytes = of_little_endian (take 8 (drop (8 * index) bytes))
+
+unfoldable pub stripe64 : List ℕ → Acc → Acc
+stripe64 bytes h = record h {
+  large = true;
+  a = round64 h.a (lane64 0 bytes);
+  b = round64 h.b (lane64 1 bytes);
+  c = round64 h.c (lane64 2 bytes);
+  d = round64 h.d (lane64 3 bytes);
+}
+
+unfoldable pub sum64 : Acc → ℕ
+sum64 h =
+    add64 (add64 (add64 (rotl64 h.a 1) (rotl64 h.b 7)) (rotl64 h.c 12)) (rotl64 h.d 18)
+
+unfoldable pub merge : ℕ → ℕ → ℕ
+merge x acc = add64 (mul64 (bit_xor x (round64 0 acc)) p64_1) p64_4
+
+unfoldable pub converge64 : Acc → ℕ
+converge64 h = merge (merge (merge (merge (sum64 h) h.a) h.b) h.c) h.d
+
+unfoldable pub eight : List ℕ → ℕ → ℕ
+eight bytes x =
+    add64 (mul64 (rotl64 (bit_xor x (round64 0 (of_little_endian bytes))) 27) p64_1) p64_4
+
+unfoldable pub four64 : List ℕ → ℕ → ℕ
+four64 bytes x =
+    add64 (mul64 (rotl64 (bit_xor x (mul64 (of_little_endian bytes) p64_1)) 23) p64_2) p64_3
+
+unfoldable pub byte64 : ℕ → ℕ → ℕ
+byte64 x b = mul64 (rotl64 (bit_xor x (mul64 b p64_5)) 11) p64_1
+
+abbrev pub last64 : ℕ → List ℕ → ℕ
+last64 x [] = x
+last64 x (b ∷ bs) = last64 (byte64 x b) bs
+
+unfoldable pub avalanche64 : ℕ → ℕ
+avalanche64 x =
+    let y : ℕ = mul64 (bit_xor x (x / 2 ^ 33)) p64_2 in
+    let z : ℕ = mul64 (bit_xor y (y / 2 ^ 29)) p64_3 in
+    bit_xor z (z / 2 ^ 32)
+
+unfoldable pub base64 : Acc → ℕ
+base64 h = cond h.large (converge64 h) (add64 h.seed p64_5)
+
+unfoldable pub end64 : Acc → ℕ → List ℕ → ℕ
+end64 h len tail =
+    let x : ℕ = add64 (base64 h) (len % 2 ^ 64) in
+    let wide : Settled ℕ = settle 8 eight tail x in
+    -- At most seven bytes remain, so there can be at most one four-byte word.
+    let narrow : Settled ℕ = settle 4 four64 wide.rest wide.h in
+    avalanche64 (last64 narrow.h narrow.rest)
+
+unfoldable pub xxh64 : ℕ → List ℕ → ℕ
+xxh64 seed bytes =
+    let stripes : Settled Acc = settle 32 stripe64 bytes (init64 seed) in
+    end64 stripes.h (length bytes) stripes.rest

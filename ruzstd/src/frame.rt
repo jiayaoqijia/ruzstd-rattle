@@ -1,0 +1,297 @@
+// Copyright 2026 The ruzstd-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Frames: their headers (RFC 8878 section 3.1.1.1), their blocks (section 3.1.1.2), skippable frames (section
+//! 3.1.2) and the checksum.
+
+use crate::block::{compressed, Scratch};
+use crate::Error;
+use twox_hash::XxHash64;
+
+/// The magic number of a frame.
+pub const MAGIC: u64 = 0xFD2FB528;
+/// The largest block.
+pub const MAX_BLOCK: usize = 131072;
+/// The window that is too large for any frame: 3.75 TiB.
+pub const MAX_WINDOW: u64 = (1u64 << 41) + 7 * (1u64 << 38);
+
+/// The `n` bytes at place `at` of `input` as a little-endian number.
+pub fn le(input: &[u8], at: usize, n: usize) -> u64
+    requires { (n ≤ 8) × (at + n ≤ length input.now) }
+    ensures { (result < 2 ^ (8 * n)) × (result ≡ specs.le_at input.now at n) }
+{
+    let mut v: u64 = 0;
+    let mut k = n;
+    'bytes: while k > 0 {
+        k -= 1;
+        v = v * 256 + input[at + k] as u64;
+    }
+    v
+}
+
+/// The header of a frame.
+#[derive(Clone, Copy)]
+pub struct Header {
+    pub window: u64,
+    pub fcs: Option<u64>,
+    pub checksum: bool,
+    pub dict: u64,
+    pub len: usize,
+}
+
+/// Reads the header of a frame after its magic number, at place `at` of `input`.
+pub fn header(input: &[u8], at: usize) -> Result<Header, Error>
+    requires { at ≤ length input.now }
+    ensures { result ≡ specs.header_of input.now at }
+    ensures fits { (h : types.frame-Header) → result ≡ Ok h → (at + h.len ≤ length input.now) × (1 ≤ h.len) }
+{
+    let n = input.len();
+    if at >= n {
+        return Err(Error::Truncated);
+    }
+    let desc = input[at] as usize;
+    if (desc >> 3) % 2 == 1 {
+        return Err(Error::ReservedBit);
+    }
+    let single = (desc >> 5) % 2 == 1;
+    let checksum = (desc >> 2) % 2 == 1;
+    if !single && n <= at + 1 {
+        return Err(Error::Truncated);
+    }
+    let mut p = if single { at + 1 } else { at + 2 };
+    let dict_len = if desc % 4 == 0 { 0 } else if desc % 4 == 1 { 1 } else if desc % 4 == 2 { 2 } else { 4 };
+    if n - p < dict_len {
+        return Err(Error::Truncated);
+    }
+    let dict = le(input, p, dict_len);
+    p += dict_len;
+    let fcs_flag = desc >> 6;
+    let fcs_len = if fcs_flag == 0 {
+        if single { 1 } else { 0 }
+    } else if fcs_flag == 1 {
+        2
+    } else if fcs_flag == 2 {
+        4
+    } else {
+        8
+    };
+    if n - p < fcs_len {
+        return Err(Error::Truncated);
+    }
+    let raw = le(input, p, fcs_len);
+    p += fcs_len;
+    let fcs = if fcs_len == 0 { None } else if fcs_len == 2 { Some(raw + 256) } else { Some(raw) };
+    let window = if single {
+        match fcs {
+            Some(f) => f,
+            None => 0,
+        }
+    } else {
+        let wd = input[at + 1] as u64;
+        let w: u64 = (8 + wd % 8) << (7 + wd / 8);
+        if w >= MAX_WINDOW {
+            return Err(Error::WindowTooBig);
+        }
+        w
+    };
+    Ok(Header { window: window, fcs: fcs, checksum: checksum, dict: dict, len: p - at })
+}
+
+/// The header of a block at place `i` (RFC 8878 section 3.1.1.2): whether it is the last block, its kind and its
+/// size, from the lowest bit up of three bytes.
+pub fn block_header(input: &[u8], i: usize) -> (bool, usize, usize)
+    requires { i + 3 ≤ length input.now }
+    ensures {
+        (result.0 ≡ eqb (specs.le_at input.now i 3 % 2) 1) × (result.1 ≡ specs.le_at input.now i 3 / 2 % 4)
+        × (result.2 ≡ specs.le_at input.now i 3 / 8) × (result.1 < 4) × (result.2 < 2097152)
+    }
+{
+    let bh = le(input, i, 3) as usize;
+    (bh % 2 == 1, bh / 2 % 4, bh / 8)
+}
+
+/// Decodes the block at place `i` of `input` into `out` from place `o`, where the frame began at `fs`, and gives the
+/// places after it in both, and whether it was the last block of its frame.
+fn block(sc: &mut Scratch, input: &[u8], i0: usize, out: &mut [u8], fs: usize, o0: usize, max_block: usize)
+    -> Result<(usize, usize, bool), Error>
+    requires { (i0 ≤ length input.now) × (fs ≤ o0) × (o0 ≤ length out.old) × (max_block ≤ 131072) }
+    ensures {
+        (length out.new ≡ length out.old)
+        × ((it : ℕ × ℕ × Bool) → result ≡ Ok it
+            → (i0 < it.0) × (it.0 ≤ length input.now) × (o0 ≤ it.1) × (it.1 ≤ length out.old))
+    }
+{
+    let mut i = i0;
+    let mut o = o0;
+    if input.len() - i < 3 {
+        return Err(Error::Truncated);
+    }
+    let (last, kind, size) = block_header(input, i);
+    i += 3;
+    if kind == 3 {
+        return Err(Error::ReservedBlock);
+    }
+    if size > MAX_BLOCK {
+        return Err(Error::BlockTooBig);
+    }
+    if kind == 0 {
+        if size > max_block {
+            return Err(Error::BlockTooBig);
+        }
+        if input.len() - i < size {
+            return Err(Error::Truncated);
+        }
+        if out.len() - o < size {
+            return Err(Error::TargetTooSmall);
+        }
+        out[o..o + size].copy_from_slice(&input[i..i + size]);
+        i += size;
+        o += size;
+    } else if kind == 1 {
+        if size > max_block {
+            return Err(Error::BlockTooBig);
+        }
+        if input.len() - i < 1 {
+            return Err(Error::Truncated);
+        }
+        if out.len() - o < size {
+            return Err(Error::TargetTooSmall);
+        }
+        out[o..o + size].fill(input[i]);
+        i += 1;
+        o += size;
+    } else {
+        if input.len() - i < size {
+            return Err(Error::Truncated);
+        }
+        o = match compressed(sc, &input[i..i + size], out, fs, o, max_block) {
+            Ok(n) => n,
+            Err(e) => return Err(e),
+        };
+        i += size;
+    }
+    Ok((i, o, last))
+}
+
+/// Decodes the frame at place `at` of `input`, after its magic number, into `out` from place `d`, and gives the
+/// places after it in both.
+pub fn frame(sc: &mut Scratch, input: &[u8], at: usize, out: &mut [u8], d: usize, max_window: u64)
+    -> Result<(usize, usize), Error>
+    requires { (at ≤ length input.now) × (d ≤ length out.old) }
+    ensures {
+        (length out.new ≡ length out.old)
+        × ((it : ℕ × ℕ) → result ≡ Ok it → (at < it.0) × (it.0 ≤ length input.now) × (d ≤ it.1) × (it.1 ≤ length out.old))
+    }
+{
+    let h = match header(input, at) {
+        Ok(h) => h,
+        Err(e) => return Err(e),
+    };
+    if h.window > max_window {
+        return Err(Error::WindowSizeTooBig);
+    }
+    if h.dict != 0 {
+        return Err(Error::DictNotProvided);
+    }
+    let max_block = if h.window < MAX_BLOCK as u64 { h.window as usize } else { MAX_BLOCK };
+    sc.reset();
+    let fs = d;
+    let mut i = at + h.len;
+    let mut o = d;
+    'blocks: loop {
+        let (ni, no, last) = match block(sc, input, i, out, fs, o, max_block) {
+            Ok(it) => it,
+            Err(e) => return Err(e),
+        };
+        i = ni;
+        o = no;
+        if last {
+            break 'blocks;
+        }
+    }
+    if h.checksum {
+        if input.len() - i < 4 {
+            return Err(Error::Truncated);
+        }
+        let want = le(input, i, 4);
+        i += 4;
+        let got = XxHash64::oneshot(0, &out[fs..o]) % 4294967296;
+        if got != want {
+            return Err(Error::ChecksumMismatch);
+        }
+    }
+    match h.fcs {
+        Some(f) => {
+            if (o - fs) as u64 != f {
+                return Err(Error::ContentSizeMismatch);
+            }
+        }
+        None => {}
+    }
+    Ok((i, o))
+}
+
+/// Decodes all frames of `input` into `out`, skipping skippable frames, and gives the number of bytes written.
+pub fn all(sc: &mut Scratch, input: &[u8], out: &mut [u8], max_window: u64) -> Result<usize, Error>
+    ensures { (length out.new ≡ length out.old) × ((n : ℕ) → result ≡ Ok n → n ≤ length out.old) }
+{
+    let mut i = 0;
+    let mut o = 0;
+    'frames: while i < input.len() {
+        if input.len() - i < 4 {
+            return Err(Error::Truncated);
+        }
+        let magic = le(input, i, 4);
+        if magic >> 4 == 0x184D2A5 {
+            if input.len() - i < 8 {
+                return Err(Error::Truncated);
+            }
+            let skip = le(input, i + 4, 4) as usize;
+            if input.len() - (i + 8) < skip {
+                return Err(Error::Truncated);
+            }
+            i = i + 8 + skip;
+        } else if magic != MAGIC {
+            return Err(Error::BadMagicNumber);
+        } else {
+            let (ni, no) = match frame(sc, input, i + 4, out, o, max_window) {
+                Ok(it) => it,
+                Err(e) => return Err(e),
+            };
+            i = ni;
+            o = no;
+        }
+    }
+    Ok(o)
+}
+
+/// Decodes the first frame of `input` into the start of `out`, after any skippable frames, and gives the number of
+/// bytes of `input` that it took and of `out` that it wrote.
+pub fn first(sc: &mut Scratch, input: &[u8], out: &mut [u8], max_window: u64) -> Result<(usize, usize), Error>
+    ensures {
+        (length out.new ≡ length out.old)
+        × ((it : ℕ × ℕ) → result ≡ Ok it → (it.0 ≤ length input.now) × (it.1 ≤ length out.old))
+    }
+{
+    let mut i = 0;
+    'skip: loop {
+        if input.len() - i < 4 {
+            return Err(Error::Truncated);
+        }
+        let magic = le(input, i, 4);
+        if magic >> 4 == 0x184D2A5 {
+            if input.len() - i < 8 {
+                return Err(Error::Truncated);
+            }
+            let skip = le(input, i + 4, 4) as usize;
+            if input.len() - (i + 8) < skip {
+                return Err(Error::Truncated);
+            }
+            i = i + 8 + skip;
+        } else if magic != MAGIC {
+            return Err(Error::BadMagicNumber);
+        } else {
+            return frame(sc, input, i + 4, out, 0, max_window);
+        }
+    }
+}

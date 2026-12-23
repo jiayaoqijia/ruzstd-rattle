@@ -1,0 +1,428 @@
+-- Copyright 2026 The ruzstd-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The answers about the bit readers.
+from RattleGenerated.Prelude use ThisTarget
+mod Steps ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, length, ltb, true, false, inl, inr, ◌∷◌, ℕ, ◌%◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from native.Bits use mul-two-pow-lt-two-pow, two-pow-le-two-pow, two-pow-lt-two-pow
+from native.Nat use mod-eq_of_lt
+from std.Path use ap, subst, sym, ◌∙◌
+from std.List use append-nil, append_assoc
+from Rattle.core.specs.Sequences.Slice.Bound use Bound, Excluded, Included, end_index, first_index
+from Rattle.ruzstd.crate.needs use
+    fse-baseline-returns-clause-exact-goal,
+    impl-StreamingDecoder-read-returns-goal,
+    block-extra-returns-clause-unnamed-2-goal,
+    huff-build_table-fill-init-goal, huff-build_table-fill-preserved-goal, huff-build_table-syms-preserved-goal, huff-build_table-returns-clause-code-goal,
+    huff-build_table-bits-preserved-goal, huff-build_table-returns-clause-code-goal,
+    block-lit_header-returns-then-len-eq0-goal, block-lit_header-returns-then-len-len-goal, block-lit_header-returns-then-len-len-2-goal, block-lit_header-returns-goal,
+    bits-impl-Back-refill-fill-preserved-goal, bits-impl-Back-pad-returns-goal, bits-impl-Back-take-returns-goal,
+    bits-impl-Back-pad-invariant_of-self-goal, block-copy_match-chunks-init-goal, block-copy_match-chunks-preserved-goal,
+    block-copy_match-returns-goal,
+    frame-header-returns-then-at-n-goal, frame-header-returns-then-desc-eq1-goal, frame-header-returns-then-n-at-goal, frame-header-returns-then-n-dict_len-goal, frame-header-returns-then-n-fcs_len-goal, frame-header-returns-then-w-ge4123168604160-goal, frame-header-returns-goal
+from Rattle.ruzstd.crate.proofs.Copy use copy-whole, copy-piece
+from Rattle.ruzstd.crate.proofs.Fse use e-facts, pow-le-inv, w-facts, width-pow
+from Rattle.ruzstd.specs.Lemmas use pow-pos
+from Rattle.ruzstd.specs use cell_of
+from native.Nat use mul-lt-mul_of_pos_right, pow-add
+from Rattle.ruzstd.types use block-LL_BITS, block-ML_BITS
+from Rattle.ruzstd.specs use back, canon, canon_from, consumed, group, grow, header_of, holds, lens_of, lit_header_of, nb_of
+from Rattle.ruzstd.crate.proofs.Huff use
+    canon_from-step, group-step, lens_of-step, replicate-nil, replicate-snoc, take-set-snoc
+from Rattle.ruzstd.crate.proofs.Back use back-front, back-lt, back-pad, back-refill, back-rest
+from native.List use
+    drop, get_elem?-eq-get_or, get_elem?-eq-none, get_or, get_or-set-ne, get_or-take, replicate, set, take,
+    take-append-drop, drop-take
+
+pub bits-impl-Back-pad-invariant_of-self {𝓁} : bits-impl-Back-pad-invariant_of-self-goal {𝓁}
+bits-impl-Back-pad-invariant_of-self known =
+    let o = known.ranges.self-invariant.fits in
+    let lt : known.args.self.old.acc * 2 ^ known.z.result < 2 ^ known.args.n =
+        mul-two-pow-lt-two-pow known.args.self.old.nb known.z.result known.args.n known.args.self.old.acc o.3
+            (omega (known.z.is, known.requires.0)) in
+    let small : 2 ^ known.args.n ≤ 2 ^ 64 = two-pow-le-two-pow known.args.n 64 (omega (known.requires.1)) in
+    let m : (known.args.self.old.acc * 2 ^ known.z.result) % 2 ^ 64 ≡ known.args.self.old.acc * 2 ^ known.z.result =
+        mod-eq_of_lt (grind (lt, small)) in
+    record {
+      fits = (o.0, o.1, omega (known.requires.1), rw m lt, omega (o.4, known.z.is, known.requires.0),
+              omega (o.5, known.z.is, known.requires.0, known.requires.1, known.requires.2))
+    }
+
+-- What a call of `copy_within` with a range `start..end` says, with the ends of the range in place.
+picked : {S E L : ℕ} (P : ℕ → ℕ → Type 0) (f l : Bound ℕ) → f ≡ Included S → l ≡ Excluded E
+    → P (first_index f) (end_index L l) → P S E
+picked {S} {E} {L} P f l ef el p =
+    subst (λ b. P S (end_index L b)) el (subst (λ b. P (first_index b) (end_index L l)) ef p)
+
+pub block-copy_match-chunks-init {𝓁} : block-copy_match-chunks-init-goal {𝓁}
+block-copy_match-chunks-init known =
+    let o = known.args.out.old in
+    let d = known.args.d in
+    let e : o ≡ take d o ++ drop (d + 0) o =
+        sym (take-append-drop d o) ∙ ap (λ k. take d o ++ drop k o) (omega) in
+    (omega, omega (known.from.is, known.requires), known.requires.0, known.requires.2, e)
+
+pub block-copy_match-chunks-preserved {𝓁} : block-copy_match-chunks-preserved-goal {𝓁}
+block-copy_match-chunks-preserved known =
+    let o = known.args.out.old in
+    let d = known.args.d in
+    let off = known.args.off in
+    let done = known.chunks.done in
+    let c = known.if-ml-off.c in
+    let inv = known.chunks.invariant in
+    let cs : (c ≤ off) × (done + c ≤ known.args.ml) = elim known.if-ml-off.branch [
+      | inl way ↦ (omega (way.c-is, way.c.is, way.if-ml-off.is), omega (way.c-is, way.c.is, known.chunks-test.is))
+      | inr way ↦ (omega (way.c-is), omega (way.c-is, way.if-ml-off.is, known.chunks-test.is))
+    ] in
+    let v = known.copy_within-else-off-ml.ensures.value in
+    let w = picked (λ start end. (d + done + (end - start) ≤ length known.chunks.out)
+          × (known.borrow-copy_within-else-off-ml.new
+             ≡ take (d + done) known.chunks.out
+               ++ (take (end - start) (drop start known.chunks.out) ++ drop (d + done + (end - start)) known.chunks.out)))
+        v.0 v.1 v.2 v.3 v.6 in
+    let len : known.from.result + done + c - (known.from.result + done) ≡ c = omega in
+    let fr : known.from.result + done ≡ d - off + done = omega (inv.1) in
+    let piece = copy-piece o d off done c inv.2 (omega (inv.1)) cs.0 (omega (inv.3, cs.1)) in
+    let now : known.borrow-copy_within-else-off-ml.new ≡ grow (take d o) off (done + c) ++ drop (d + done + c) o =
+        rw (len, fr, inv.4) at w.1 ∙ piece in
+    let now2 : known.borrow-copy_within-else-off-ml.new ≡ grow (take d o) off (done + c) ++ drop (d + (done + c)) o =
+        now ∙ ap (λ k. grow (take d o) off (done + c) ++ drop k o) (omega) in
+    (omega (known.done.is, cs.1), inv.1, inv.2, inv.3,
+     now2 ∙ ap (λ k. grow (take d o) off k ++ drop (d + k) o) (sym known.done.is))
+
+
+pub block-copy_match-returns {𝓁} : block-copy_match-returns-goal {𝓁}
+block-copy_match-returns known =
+    let o = known.args.out.old in
+    let d = known.args.d in
+    let off = known.args.off in
+    let ml = known.args.ml in
+    let r = known.requires in
+    let got : known.if-off-ml.out ≡ grow (take d o) off ml ++ drop (d + ml) o = elim known.if-off-ml.branch [
+      | inl way ↦
+          let from = known.from.result in
+          let w = picked (λ start end. (d + (end - start) ≤ length o)
+                × (way.borrow-copy_within.new
+                   ≡ take d o ++ (take (end - start) (drop start o) ++ drop (d + (end - start)) o)))
+              way.copy_within.ensures.value.0 way.copy_within.ensures.value.1 way.copy_within.ensures.value.2
+              way.copy_within.ensures.value.3 way.copy_within.ensures.value.6 in
+          let len : from + ml - from ≡ ml = omega in
+          let fr : from ≡ d - off = omega (known.from.is, r) in
+          way.out-is ∙ rw (len, fr) at w.1 ∙ copy-whole o d off ml r.0 r.1 way.if-off-ml.is r.2
+      | inr way ↦
+          let inv = way.chunks.invariant in
+          let same : way.chunks.done ≡ ml = omega (inv.0, way.chunks-test.is) in
+          way.out-is ∙ inv.4 ∙ ap (λ k. grow (take d o) off k ++ drop (d + k) o) same
+    ] in
+    known.end-out ∙ got
+
+-- The window of a header fits in 64 bits, so its shift loses nothing.
+window-fits : (W : ℕ) → W < 256 → (8 + W % 8) * 2 ^ (7 + W / 8) % 2 ^ 64 ≡ (8 + W % 8) * 2 ^ (7 + W / 8)
+window-fits W h =
+    let four : 8 + W % 8 < 2 ^ 4 = omega in
+    mod-eq_of_lt (mul-two-pow-lt-two-pow 4 (7 + W / 8) 64 (8 + W % 8) four (omega h))
+
+pub frame-header-returns-then-at-n {𝓁} : frame-header-returns-then-at-n-goal {𝓁}
+unfolding header_of
+frame-header-returns-then-at-n known = grind_qf
+
+pub frame-header-returns-then-desc-eq1 {𝓁} : frame-header-returns-then-desc-eq1-goal {𝓁}
+unfolding header_of
+frame-header-returns-then-desc-eq1 known = grind (get_elem?-eq-get_or known.args.input.now 0)
+
+pub frame-header-returns-then-n-at {𝓁} : frame-header-returns-then-n-at-goal {𝓁}
+unfolding header_of
+frame-header-returns-then-n-at known = grind (get_elem?-eq-get_or known.args.input.now 0)
+
+pub frame-header-returns-then-n-dict_len {𝓁} : frame-header-returns-then-n-dict_len-goal {𝓁}
+unfolding header_of
+frame-header-returns-then-n-dict_len known = grind (get_elem?-eq-get_or known.args.input.now 0)
+
+pub frame-header-returns-then-n-fcs_len {𝓁} : frame-header-returns-then-n-fcs_len-goal {𝓁}
+unfolding header_of
+frame-header-returns-then-n-fcs_len known = grind (get_elem?-eq-get_or known.args.input.now 0)
+
+pub frame-header-returns-then-w-ge4123168604160 {𝓁} : frame-header-returns-then-w-ge4123168604160-goal {𝓁}
+unfolding header_of
+frame-header-returns-then-w-ge4123168604160 known = grind (get_elem?-eq-get_or known.args.input.now 0)
+
+pub frame-header-returns {𝓁} : frame-header-returns-goal {𝓁}
+unfolding header_of
+frame-header-returns known = elim known.if-single-2.branch [
+  | inl way ↦ grind (get_elem?-eq-get_or known.args.input.now 0)
+  | inr way ↦
+      let fits = window-fits way.wd.result (omega (way.wd.is, way.ranges-input-2.value)) in
+      grind (get_elem?-eq-get_or known.args.input.now 0, fits)
+]
+
+-- ---- The backward reader keeps the bits that come next
+
+pub bits-impl-Back-take-returns {𝓁} : bits-impl-Back-take-returns-goal {𝓁}
+bits-impl-Back-take-returns known =
+    let o = known.args.self.old in
+    let src = known.args.src.now in
+    let h = known.requires.2 in
+    let n = known.args.n in
+    let rest = known.rest.result in
+    let c = consumed o in
+    let split : o.nb ≡ n + rest = omega (known.rest.is, known.requires.1) in
+    let whole : o.acc ≡ back src c (n + rest) = h.2 ∙ ap (back src c) split in
+    let v : known.v.result ≡ back src c n = known.v.is ∙ ap (λ y. y / 2 ^ rest) whole ∙ back-front src c n rest in
+    let small : 2 ^ rest < 2 ^ 64 = two-pow-lt-two-pow rest 64 (omega (known.rest.is, known.requires.0, known.ranges.self-invariant.fits.2)) in
+    let pow : (1 * 2 ^ rest) % 2 ^ 64 ≡ 2 ^ rest = mod-eq_of_lt (omega small) ∙ omega in
+    let a : o.acc % ((1 * 2 ^ rest) % 2 ^ 64) ≡ back src (c + n) rest =
+        ap (λ m. o.acc % m) pow ∙ ap (λ y. y % 2 ^ rest) whole ∙ back-rest src c n rest in
+    grind (v, a, back-lt src c n, known.ranges.self-invariant.fits)
+
+pub bits-impl-Back-pad-returns {𝓁} : bits-impl-Back-pad-returns-goal {𝓁}
+bits-impl-Back-pad-returns known =
+    let o = known.args.self.old in
+    let src = known.args.src.now in
+    let h = known.requires.4 in
+    let z = known.z.result in
+    let c = consumed o in
+    let f = known.ranges.self-invariant.fits in
+    let past : 8 * length src ≤ c + o.nb = omega (h.0, known.requires.3, f.4) in
+    let grown : back src c (o.nb + z) ≡ o.acc * 2 ^ z = back-pad src c o.nb z past ∙ ap (λ y. y * 2 ^ z) (sym h.2) in
+    let small : o.acc * 2 ^ z < 2 ^ 64 =
+        mul-two-pow-lt-two-pow o.nb z 64 o.acc f.3 (omega (known.z.is, known.requires.0, known.requires.1)) in
+    let m : (o.acc * 2 ^ z) % 2 ^ 64 ≡ o.acc * 2 ^ z = mod-eq_of_lt small in
+    let n_is : o.nb + z ≡ known.args.n = omega (known.z.is, known.requires.0) in
+    grind (grown, m, n_is)
+
+pub bits-impl-Back-refill-fill-preserved {𝓁} : bits-impl-Back-refill-fill-preserved-goal {𝓁}
+bits-impl-Back-refill-fill-preserved known =
+    let inv = known.fill.invariant in
+    let src = known.args.src.now in
+    let idx = known.fill.self-idx in
+    let nb = known.fill.self-nb in
+    let len = known.args.self.old.len in
+    let zeros = known.args.self.old.zeros in
+    let f = inv.4 in
+    let h = inv.6 in
+    let hz : zeros ≡ 0 =
+        let cases : (zeros ≡ 0) ⊎ (0 < zeros) = omega in
+        elim cases [ | inl e ↦ e | inr p ↦ absurd (omega (h.1 p, known.if-idx-gt0.is)) ] in
+    let c = 8 * (len - idx) + zeros - nb in
+    let e = known.element-src.value in
+    let ge : get_or src (idx - 1) 0 ≡ e = grind (get_elem?-eq-get_or src 0 {n = idx - 1} (omega (f.0, inv.5, known.if-idx-gt0.is))) in
+    let step : back src c (nb + 8) ≡ back src c nb * 256 + get_or src (idx - 1) 0 =
+        back-refill src c nb idx (omega known.if-idx-gt0.is) (omega (f.0, inv.5)) (omega (hz, f.4, f.0, inv.5))
+          (rw ge known.ranges-src.value) in
+    grind (step, ge, hz)
+
+-- ---- The header of the literals
+
+pub block-lit_header-returns-then-len-eq0 {𝓁} : block-lit_header-returns-then-len-eq0-goal {𝓁}
+unfolding lit_header_of
+block-lit_header-returns-then-len-eq0 known = grind (get_elem?-eq-get_or known.args.raw.now 0)
+
+pub block-lit_header-returns-then-len-len {𝓁} : block-lit_header-returns-then-len-len-goal {𝓁}
+unfolding lit_header_of
+block-lit_header-returns-then-len-len known = grind (get_elem?-eq-get_or known.args.raw.now 0)
+
+pub block-lit_header-returns-then-len-len-2 {𝓁} : block-lit_header-returns-then-len-len-2-goal {𝓁}
+unfolding lit_header_of
+block-lit_header-returns-then-len-len-2 known = grind (get_elem?-eq-get_or known.args.raw.now 0)
+
+pub block-lit_header-returns {𝓁} : block-lit_header-returns-goal {𝓁}
+unfolding lit_header_of
+block-lit_header-returns known = grind (get_elem?-eq-get_or known.args.raw.now 0)
+
+-- ---- The table of a Huffman code
+
+pub huff-build_table-bits-preserved {𝓁} : huff-build_table-bits-preserved-goal {𝓁}
+huff-build_table-bits-preserved known =
+    let inv = known.bits.invariant in
+    let w = known.args.ws.now.w in
+    let i = known.bits.i in
+    let nbits = known.bits.nbits in
+    let mx = known.width-max_bits.result in
+    let v = known.after-if-w-gt0.value in
+    let ge : get_or w i 0 ≡ known.w.result = grind (get_elem?-eq-get_or w 0, get_elem?-eq-none w) in
+    let vis : v ≡ nb_of (get_or w i 0) mx = elim known.after-if-w-gt0.branch [
+      | inl way ↦ grind ge
+      | inr way ↦ elim way.not-then-w-gt0.branch [ | inl w2 ↦ grind ge | inr w2 ↦ grind ge ]
+    ] in
+    let lt : i < length nbits = grind (get_elem?-eq-none nbits) in
+    let tk : take (i + 1) (set nbits i v) ≡ lens_of w mx (i + 1) =
+        take-set-snoc i v nbits lt ∙ ap (λ t. t ++ [ v ]) inv.5 ∙ ap (λ y. lens_of w mx i ++ [ y ]) vis
+          ∙ sym (lens_of-step w mx i) in
+    let rest : (x : ℕ) → known.i.result ≤ x → get_or (set nbits i v) x 0 ≡ 0 =
+        λ x h. get_or-set-ne nbits i x v 0 (λ e. omega (e, h, known.i.is)) ∙ inv.6 x (omega (h, known.i.is)) in
+    (inv.0, inv.1, inv.2, inv.3, grind, rw (known.i.is) tk, rest)
+
+pub huff-build_table-fill-init {𝓁} : huff-build_table-fill-init-goal {𝓁}
+huff-build_table-fill-init known =
+    let sv = known.syms.invariant in
+    let NB = set known.bits.nbits known.args.ws.now.n (known.width-max_bits.result + 1 - known.width-last.result) in
+    let L = take known.count.result NB in
+    let A = canon_from L known.width-max_bits.result known.groups.j in
+    let B = group L known.len.result known.b.result known.syms.s in
+    let at : get_or L known.syms.s 0 ≡ known.b.result =
+        get_or-take known.count.result NB known.syms.s 0 known.syms-test.is
+          ∙ grind (get_elem?-eq-get_or NB 0, get_elem?-eq-none NB) in
+    let tk : take (known.syms.pos + 0) known.syms.h-cells ≡ A ++ B ++ replicate 0 known.cell.result =
+        ap (λ p. take p known.syms.h-cells) (omega) ∙ sv.10 ∙ sym (append-nil (A ++ B))
+          ∙ ap (λ t. A ++ B ++ t) (sym (replicate-nil known.cell.result)) in
+    (sv.0, sv.1, sv.2, sv.3, sv.4, sv.5, omega (sv.6, known.if-len-size.is), sv.7, sv.8, known.syms-test.is, omega,
+     known.cell.is, at, tk, sv.11)
+
+pub huff-build_table-fill-preserved {𝓁} : huff-build_table-fill-preserved-goal {𝓁}
+huff-build_table-fill-preserved known =
+    let fv = known.fill.invariant in
+    let NB = set known.bits.nbits known.args.ws.now.n (known.width-max_bits.result + 1 - known.width-last.result) in
+    let L = take known.count.result NB in
+    let A = canon_from L known.width-max_bits.result known.groups.j in
+    let B = group L known.len.result known.b.result known.syms.s in
+    let c = known.cell.result in
+    let k = known.fill.k in
+    let pk = known.syms.pos + k in
+    let cells = known.fill.h-cells in
+    let small : 2 ^ known.width-max_bits.result ≤ 2 ^ 11 = two-pow-le-two-pow known.width-max_bits.result 11 fv.0 in
+    let lt : pk < length cells = omega (fv.6, fv.2, small, known.fill-test.is, known.ranges-fill.h-cells-length) in
+    let tk : take (known.syms.pos + known.k.result) (set cells pk c) ≡ A ++ B ++ replicate known.k.result c =
+        ap (λ p. take p (set cells pk c)) (omega (known.k.is)) ∙ take-set-snoc pk c cells lt
+          ∙ ap (λ t. t ++ [ c ]) fv.13
+          ∙ append_assoc (A ++ B) (replicate k c) [ c ]
+          ∙ ap (λ t. A ++ B ++ t) (sym (replicate-snoc k c)) ∙ ap (λ m. A ++ B ++ replicate m c) (sym known.k.is) in
+    (fv.0, fv.1, fv.2, fv.3, fv.4, fv.5, fv.6, fv.7, fv.8, fv.9, omega (known.k.is, known.fill-test.is), fv.11, fv.12,
+     tk, fv.14)
+
+pub huff-build_table-syms-preserved {𝓁} : huff-build_table-syms-preserved-goal {𝓁}
+huff-build_table-syms-preserved known =
+    let sv = known.syms.invariant in
+    let NB = set known.bits.nbits known.args.ws.now.n (known.width-max_bits.result + 1 - known.width-last.result) in
+    let L = take known.count.result NB in
+    let A = canon_from L known.width-max_bits.result known.groups.j in
+    let len = known.len.result in
+    let b = known.b.result in
+    let s = known.syms.s in
+    let B = group L len b s in
+    let at : get_or L s 0 ≡ known.element-nbits-2.value =
+        get_or-take known.count.result NB s 0 known.syms-test.is ∙ grind (get_elem?-eq-get_or NB 0, get_elem?-eq-none NB) in
+    let step = group-step L len b s in
+    let tk : take known.if-nbits-b.pos known.if-nbits-b.h-cells ≡ A ++ group L len b known.s.result =
+        elim known.if-nbits-b.branch [
+          | inl way ↦
+              let fv = way.fill.invariant in
+              let done : way.fill.k ≡ len = omega (fv.10, way.fill-test.is) in
+              let g : group L len b (s + 1) ≡ B ++ replicate len (s + 256 * b) =
+                  step ∙ ap (λ t. B ++ t) (grind (at, way.if-nbits-b.is)) in
+              let t13 : take (known.syms.pos + len) way.fill.h-cells ≡ A ++ B ++ replicate len (s + 256 * b) =
+                  ap (λ p. take p way.fill.h-cells) (ap (λ m. known.syms.pos + m) (sym done)) ∙ fv.13
+                    ∙ ap (λ m. A ++ B ++ replicate m way.cell.result) done
+                    ∙ ap (λ x. A ++ B ++ replicate len x) way.cell.is in
+              ap (λ p. take p known.if-nbits-b.h-cells) (way.pos-is ∙ way.pos.is)
+                ∙ ap (λ cs. take (known.syms.pos + len) cs) way.h-cells-is
+                ∙ t13 ∙ append_assoc A B (replicate len (s + 256 * b)) ∙ ap (λ t. A ++ t) (sym g)
+                ∙ ap (λ m. A ++ group L len b m) (sym known.s.is)
+          | inr way ↦
+              let g : group L len b (s + 1) ≡ B ++ [] = step ∙ ap (λ t. B ++ t) (grind (at, way.if-nbits-b.is)) in
+              ap (λ p. take p known.if-nbits-b.h-cells) way.pos-is ∙ ap (λ cs. take known.syms.pos cs) way.h-cells-is
+                ∙ sv.10 ∙ ap (λ t. A ++ t) (sym (append-nil B) ∙ sym g)
+                ∙ ap (λ m. A ++ group L len b m) (sym known.s.is)
+        ] in
+    (sv.0, sv.1, sv.2, sv.3, sv.4, sv.5, grind, sv.7, sv.8, omega (known.s.is, known.syms-test.is), tk, sv.11)
+
+pub huff-build_table-returns-clause-code {𝓁} : huff-build_table-returns-clause-code-goal {𝓁}
+huff-build_table-returns-clause-code known h e =
+    let gv = known.groups.invariant in
+    let mx = known.width-max_bits.result in
+    let w = known.args.ws.now.w in
+    let n = known.args.ws.now.n in
+    let NB = set known.bits.nbits n (mx + 1 - known.width-last.result) in
+    let L = take known.count.result NB in
+    let cells = known.groups.h-cells in
+    let jm : known.groups.j ≡ mx = omega (gv.5, known.groups-test.is) in
+    let made : take (2 ^ mx) cells ≡ canon (lens_of w mx n ++ [ mx + 1 - known.width-last.result ]) mx =
+        ap (λ p. take p cells) (sym gv.2 ∙ sym known.if-pos-size.is) ∙ gv.7 ∙ ap (λ j. canon_from L mx j) jm
+          ∙ ap (λ l. canon_from l mx mx) gv.8 in
+    let hh : record { bits = mx; cells = cells } ≡ h = cc (e) in
+    subst (λ x. (l : ℕ) × (take (2 ^ x.bits) x.cells ≡ canon (lens_of w x.bits n ++ [ l ]) x.bits)) hh
+      (mx + 1 - known.width-last.result, made)
+
+-- ---- The extra bits of a sequence
+
+pub block-extra-returns-clause-unnamed-2 {𝓁} : block-extra-returns-clause-unnamed-2-goal {𝓁}
+block-extra-returns-clause-unnamed-2 known =
+    let g1 = known.get.ensures.value in
+    let g2 = known.get-2.ensures.value in
+    let g3 = known.get-3.ensures.value in
+    let m : known.element-value.value ≤ 32 = grind_qf in
+    let l : known.element-value-2.value ≤ 32 = grind_qf in
+    let lt1 : known.args.mc < length block-ML_BITS = grind_qf in
+    let lt2 : known.args.lc < length block-LL_BITS = grind_qf in
+    let e1 : get_or block-ML_BITS known.args.mc 0 ≡ known.element-value.value =
+        grind only (known.element-value.is, get_elem?-eq-get_or block-ML_BITS 0 lt1) in
+    let e2 : get_or block-LL_BITS known.args.lc 0 ≡ known.element-value-2.value =
+        grind only (known.element-value-2.is, get_elem?-eq-get_or block-LL_BITS 0 lt2) in
+    (g3.0, omega (g1.2, g2.2, g3.2), omega (g1.5, g2.5, g3.5, m, l, known.requires.5), omega (g1.4, g2.4, g3.4, e1, e2))
+
+-- ---- Reading a decoded frame
+
+pub impl-StreamingDecoder-read-returns {𝓁} : impl-StreamingDecoder-read-returns-goal {𝓁}
+impl-StreamingDecoder-read-returns known =
+    let out = known.args.self.old.out in
+    let pos = known.args.self.old.pos in
+    let n = known.if-len-left.n in
+    let piece : drop pos (take (pos + n) out) ≡ take n (drop pos out) =
+        drop-take pos (pos + n) out ∙ ap (λ k. take k (drop pos out)) (omega) in
+    grind (piece)
+
+-- ---- The cell of a state (RFC 8878, 4.1.1)
+
+pub fse-baseline-returns-clause-exact {𝓁} : fse-baseline-returns-clause-exact-goal {𝓁}
+fse-baseline-returns-clause-exact known L tL one pt kp =
+    let p = known.args.p in
+    let k = known.args.k in
+    let hb = known.width-hb.result in
+    let he = known.width-hb.ensures.value in
+    let e = known.if-hb-p.e in
+    let L9 : L ≤ 9 = pow-le-inv L 9 (omega (tL, known.requires.0)) in
+    let way : ((1 * 2 ^ (hb - 1) % 2 ^ 32 ≡ p) × (e ≡ hb - 1)) ⊎ (((1 * 2 ^ (hb - 1) % 2 ^ 32 ≡ p) → ⊥) × (e ≡ hb)) =
+        elim known.if-hb-p.branch [
+          | inl w ↦ inl (w.if-hb-p.is, w.e-is ∙ w.e.is)
+          | inr w ↦ inr (w.if-hb-p.is, w.e-is)
+        ] in
+    let ef = e-facts hb p e L one (omega (tL, pt)) he.0 he.1 he.2 way in
+    let E = 2 ^ e in
+    let W = 2 ^ (L - e) in
+    let small : E < 2 ^ 32 = omega (two-pow-le-two-pow e 10 (omega (ef.0, L9))) in
+    let sl : known.slices.result ≡ E = known.slices.is ∙ ap (λ t. t % 2 ^ 32) (omega) ∙ mod-eq_of_lt small in
+    let ww : known.w.result ≡ W = known.w.is ∙ ap (λ t. t / known.slices.result) tL ∙ ap (λ t. 2 ^ L / t) sl ∙ w-facts L e ef.0 in
+    let wd = known.width.ensures.value in
+    let nb : known.nb.result ≡ L - e =
+        known.nb.is ∙ width-pow (L - e) known.width.result (subst (λ t. t < 2 ^ known.width.result) ww wd.1)
+          (λ h. subst (λ t. 2 ^ (known.width.result - 1) ≤ t) ww (wd.2 h)) in
+    let tot : E * W ≡ 2 ^ L = sym (pow-add 2 e (L - e)) ∙ ap (λ n. 2 ^ n) (omega (ef.0)) in
+    let dd : known.double.result ≡ E - p = known.double.is ∙ ap (λ t. t - p) sl in
+    let below : (u : ℕ) → u < E → u * W < 2 ^ L = λ u lt. subst (λ t. u * W < t) tot (mul-lt-mul_of_pos_right lt (pow-pos (L - e))) in
+    let value : known.if-k-double.value ≡ cell_of L e p k = elim known.if-k-double.branch [
+      | inl way ↦
+          let u = p - (E - p) + 2 * k in
+          let bb : way.b.result ≡ u * W = way.b.is ∙ ap (λ t. (known.single.result + 2 * k) * t) ww
+              ∙ ap (λ t. (t + 2 * k) * W) (known.single.is ∙ ap (λ t. p - t) dd) in
+          let bl : way.b.result < 512 = omega (bb, below u (omega (way.if-k-double.is, dd, ef.1, ef.2)), L9,
+              two-pow-le-two-pow L 9 L9) in
+          let lt : ltb k (E - p) ≡ true = grind (way.if-k-double.is, dd) in
+          way.value-is ∙ elim way.if-b-ge4096.branch [
+            | inl w2 ↦ absurd (omega (w2.if-b-ge4096.is, bl))
+            | inr w2 ↦ w2.value-is ∙ grind (bb, nb, lt)
+          ]
+      | inr way ↦
+          let u = k - (E - p) in
+          let bb : way.b.result ≡ u * W = way.b.is ∙ ap (λ t. (k - known.double.result) * t) ww
+              ∙ ap (λ t. (k - t) * W) dd in
+          let bl : way.b.result < 512 = omega (bb, below u (omega (kp, ef.1)), two-pow-le-two-pow L 9 L9) in
+          let ge : ltb k (E - p) ≡ false = grind (way.if-k-double.is, dd) in
+          way.value-is ∙ elim way.if-b-ge4096-else-k-double.branch [
+            | inl w2 ↦ absurd (omega (w2.if-b-ge4096-else-k-double.is, bl))
+            | inr w2 ↦ w2.value-is ∙ grind (bb, nb, ge)
+          ]
+    ] in
+    (e, ef.0, ef.1, ef.2, value)

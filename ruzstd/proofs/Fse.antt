@@ -1,0 +1,58 @@
+-- Copyright 2026 The ruzstd-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What `baseline` computes on its way to the cell of a state.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, cond, false, inl, inr, ◌%◌, leb, ltb, true, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from native.Nat use add-mul, div-lt_iff_lt-mul, le-div_iff_mul-le, mod-eq_of_lt, mul-div_cancel_left, pow-add
+from native.Bits use two-pow-le-two-pow, two-pow-lt-two-pow
+from std.Path use ap, refl, subst, sym, ◌∙◌
+from Rattle.ruzstd.specs.Lemmas use pow-pos
+
+-- ---- What `baseline` computes on the way
+
+
+pub pow-lt-inv : (a b : ℕ) → 2 ^ a < 2 ^ b → a < b
+pow-lt-inv a b h =
+    let c : (a < b) ⊎ (b ≤ a) = omega in
+    elim c [ | inl lt ↦ lt | inr ge ↦ absurd (omega (h, two-pow-le-two-pow b a ge)) ]
+
+pub pow-le-inv : (a b : ℕ) → 2 ^ a ≤ 2 ^ b → a ≤ b
+pow-le-inv a b h =
+    let c : (a ≤ b) ⊎ (b < a) = omega in
+    elim c [ | inl le ↦ le | inr gt ↦ absurd (omega (h, two-pow-lt-two-pow b a gt)) ]
+
+-- The smallest power of two at least `p`, as `baseline` finds it from the width of `p`.
+pub e-facts : (hb p ex L : ℕ) → 1 ≤ p → p ≤ 2 ^ L → hb ≤ 32 → p < 2 ^ hb → (1 ≤ hb → 2 ^ (hb - 1) ≤ p) →
+    ((1 * 2 ^ (hb - 1) % 2 ^ 32 ≡ p) × (ex ≡ hb - 1)) ⊎ (((1 * 2 ^ (hb - 1) % 2 ^ 32 ≡ p) → ⊥) × (ex ≡ hb)) →
+    (ex ≤ L) × (p ≤ 2 ^ ex) × (2 ^ ex < 2 * p)
+e-facts hb p ex L one pL hb32 phb low way =
+    let hb1 : 1 ≤ hb = pow-lt-inv 0 hb (omega (one, phb)) in
+    let lo : 2 ^ (hb - 1) ≤ p = low hb1 in
+    let md : 1 * 2 ^ (hb - 1) % 2 ^ 32 ≡ 2 ^ (hb - 1) =
+        ap (λ t. t % 2 ^ 32) (omega) ∙ mod-eq_of_lt (two-pow-lt-two-pow (hb - 1) 32 (omega)) in
+    let dbl : 2 ^ hb ≡ 2 * 2 ^ (hb - 1) = ap (λ n. 2 ^ n) (omega) ∙ pow-add 2 (hb - 1) 1 ∙ omega in
+    elim way [
+      | inl w ↦
+          let pe : 2 ^ ex ≡ p = ap (λ n. 2 ^ n) w.1 ∙ sym md ∙ w.0 in
+          (pow-le-inv ex L (omega (pe, pL)), omega (pe), omega (pe, one))
+      | inr w ↦
+          let ne : 2 ^ (hb - 1) < p = let c : (2 ^ (hb - 1) ≡ p) ⊎ (2 ^ (hb - 1) < p) = omega (lo) in
+              elim c [ | inl q ↦ absurd (w.0 (md ∙ q)) | inr lt ↦ lt ] in
+          let pe : 2 ^ ex ≡ 2 ^ hb = ap (λ n. 2 ^ n) w.1 in
+          let lt : hb - 1 < L = pow-lt-inv (hb - 1) L (omega (ne, pL)) in
+          (omega (w.1, lt), omega (pe, phb), omega (pe, dbl, ne))
+    ]
+
+-- The states of a cell at accuracy `L`, `2 ^ L / 2 ^ e`, and the bits they take.
+pub w-facts : (L e : ℕ) → e ≤ L → 2 ^ L / 2 ^ e ≡ 2 ^ (L - e)
+w-facts L e le = ap (λ t. t / 2 ^ e) (ap (λ n. 2 ^ n) (omega) ∙ pow-add 2 e (L - e)) ∙ mul-div_cancel_left (2 ^ (L - e)) (pow-pos e)
+
+pub width-pow : (m r : ℕ) → 2 ^ m < 2 ^ r → (1 ≤ r → 2 ^ (r - 1) ≤ 2 ^ m) → r - 1 ≡ m
+width-pow m r hi lo =
+    let a : m < r = pow-lt-inv m r hi in
+    let b : r - 1 ≤ m = pow-le-inv (r - 1) m (lo (omega a)) in
+    omega (a, b)
+

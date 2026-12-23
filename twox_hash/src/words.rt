@@ -1,0 +1,68 @@
+// Copyright 2026 The twox-hash-rattle Authors
+// Copyright 2026 The murmur3-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+ghost { from Rattle.core.specs.Numbers.Bits use of_little_endian };
+
+/// Up to 3 bytes as a number, the first of them lowest.
+#[inline(always)]
+fn few32(bytes: &[u8]) -> u32
+    requires { length bytes.now < 4 }
+    ensures { result ≡ of_little_endian bytes.now }
+{
+    match bytes {
+        [a, b, c, ..] => *a as u32 + ((*b as u32) << 8) + ((*c as u32) << 16),
+        [a, b] => *a as u32 + ((*b as u32) << 8),
+        [a] => *a as u32,
+        [] => 0,
+    }
+}
+
+/// The first 4 bytes as a number, and the rest. Bytes that aren't there count as 0.
+#[inline(always)]
+pub(crate) fn next32(bytes: &[u8]) -> (u32, &[u8])
+    ensures number { result.0 ≡ of_little_endian (take 4 bytes.now) }
+    ensures rest { result.1.now ≡ drop 4 bytes.now }
+{
+    match bytes.split_first_chunk::<4>() {
+        Some((word, rest)) => (u32::from_le_bytes(*word), rest),
+        None => (few32(bytes), &[]),
+    }
+}
+
+/// Up to 7 bytes as a number, the first of them lowest.
+#[inline(always)]
+fn few64(bytes: &[u8]) -> u64
+    requires { length bytes.now < 8 }
+    ensures { result ≡ of_little_endian bytes.now }
+{
+    let (low, rest) = next32(bytes);
+    let (high, _) = next32(rest);
+    low as u64 + ((high as u64) << 32)
+}
+
+/// The first 8 bytes as a number, and the rest. Bytes that aren't there count as 0.
+#[inline(always)]
+pub(crate) fn next64(bytes: &[u8]) -> (u64, &[u8])
+    ensures number { result.0 ≡ of_little_endian (take 8 bytes.now) }
+    ensures rest { result.1.now ≡ drop 8 bytes.now }
+{
+    match bytes.split_first_chunk::<8>() {
+        Some((word, rest)) => (u64::from_le_bytes(*word), rest),
+        None => (few64(bytes), &[]),
+    }
+}
+
+/// Writes `source` into `target` from `at` on. It is adapted from the SHA-256 of bs58-rattle: see THIRD_PARTY.md.
+#[inline]
+pub(crate) fn put(target: &mut [u8], at: usize, source: &[u8])
+    requires { at + length source.now ≤ length target.old }
+    ensures { target.new ≡ take at target.old ++ (source.now ++ drop (at + length source.now) target.old) }
+{
+    target
+        .split_at_mut(at)
+        .1
+        .split_at_mut(source.len())
+        .0
+        .copy_from_slice(source);
+}

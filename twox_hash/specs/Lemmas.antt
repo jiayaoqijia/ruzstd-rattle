@@ -1,0 +1,106 @@
+-- Copyright 2026 The twox-hash-rattle Authors
+-- Copyright 2026 The murmur3-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Feeding two pieces is equivalent to feeding their concatenation, even across
+-- a counter wrap. The result for a fresh stream is the one-shot definition.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.twox_hash.specs.XXHash use
+    Acc, Settled, body, end32, end64, settle, stripe32, stripe64, xxh32, xxh64
+from Rattle.twox_hash.specs.Stream use
+    Held, digest32, digest64, fresh, more, new32, new64, write32, write64
+from native.Decide use dec_lt
+from native.List use drop, drop-append_of_le, drop-drop, length, length-append, length-drop, take, take-append_of_le
+from native.Nat use div-eq-sub-div, div-eq_of_lt
+from std.List use List, [], append_assoc, ◌++◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- Whole blocks
+
+mod _ {H : Type 0} (size : ℕ) (mix : List ℕ → H → H) where
+  -- Too few bytes for a block are all kept.
+  pub settle-few : (bytes : List ℕ) (h : H)
+      → length bytes < size
+      → settle size mix bytes h ≡ record { h = h; rest = bytes }
+  unfolding body settle
+  settle-few bytes h few =
+      let none : length bytes / size ≡ 0 = div-eq_of_lt few in
+      let start : 0 * size ≡ 0 = omega in
+      ap (λ n. record { h = body size mix n bytes h; rest = drop (n * size) bytes }) none
+      ∙ ap (λ k. record { h = h; rest = drop k bytes }) start
+
+  -- The first block
+  pub settle-block : (bytes : List ℕ) (h : H)
+      → 0 < size
+      → size ≤ length bytes
+      → settle size mix bytes h ≡ settle size mix (drop size bytes) (mix (take size bytes) h)
+  unfolding body settle
+  settle-block bytes h some enough =
+      let n : ℕ = length (drop size bytes) / size in
+      let one_less : length bytes / size ≡ suc n =
+        div-eq-sub-div some enough ∙ omega (ap (λ k. k / size) (length-drop size bytes)) in
+      let place : suc n * size ≡ size + n * size = omega in
+      ap (λ k. record { h = body size mix k bytes h; rest = drop (k * size) bytes }) one_less
+      ∙ ap (λ it. record { h = body size mix n (drop size bytes) (mix (take size bytes) h); rest = it })
+          (ap (λ k. drop k bytes) place ∙ sym (drop-drop (n * size) size bytes))
+
+  settle-append-in : (fuel : ℕ) (xs ys : List ℕ) (h : H)
+      → 0 < size
+      → length xs < fuel
+      → settle size mix (xs ++ ys) h
+      ≡ settle size mix ((settle size mix xs h).rest ++ ys) (settle size mix xs h).h
+  settle-append-in zero xs ys h some enough = absurd omega
+  settle-append-in (suc fuel) xs ys h some enough = elim (dec_lt (length xs) size) [
+      yes few ↦
+        ap (λ (it : Settled H). settle size mix (it.rest ++ ys) it.h) (sym (settle-few xs h few))
+    | no many ↦
+        let block : size ≤ length xs = omega in
+        let all : size ≤ length (xs ++ ys) = omega (length-append xs ys) in
+        let next : H = mix (take size xs) h in
+        settle-block (xs ++ ys) h some all
+        ∙ ap (λ it. settle size mix it (mix (take size (xs ++ ys)) h)) (drop-append_of_le size xs ys block)
+        ∙ ap (λ it. settle size mix (drop size xs ++ ys) (mix it h)) (take-append_of_le size xs ys block)
+        ∙ settle-append-in fuel (drop size xs) ys next some (omega (length-drop size xs))
+        ∙ ap (λ (it : Settled H). settle size mix (it.rest ++ ys) it.h) (sym (settle-block xs h some block))
+    ]
+
+  -- What was kept goes in front of the next bytes.
+  pub settle-append : (xs ys : List ℕ) (h : H)
+      → 0 < size
+      → settle size mix (xs ++ ys) h
+      ≡ settle size mix ((settle size mix xs h).rest ++ ys) (settle size mix xs h).h
+  settle-append xs ys h some = settle-append-in (suc (length xs)) xs ys h some omega
+
+  -- Two pieces are one.
+  more-append : (modulus : ℕ) (xs ys : List ℕ) (s : Held H)
+      → 0 < size
+      → ((s.len + length xs) % modulus + length ys) % modulus ≡ (s.len + length (xs ++ ys)) % modulus
+      → more size mix modulus ys (more size mix modulus xs s) ≡ more size mix modulus (xs ++ ys) s
+  unfolding more
+  more-append modulus xs ys s some lengths =
+      let all : settle size mix ((settle size mix (s.kept ++ xs) s.h).rest ++ ys) (settle size mix (s.kept ++ xs) s.h).h
+          ≡ settle size mix (s.kept ++ (xs ++ ys)) s.h =
+        sym (settle-append (s.kept ++ xs) ys s.h some)
+        ∙ ap (λ it. settle size mix it s.h) (append_assoc s.kept xs ys) in
+      λ i. record { h = (all i).h; kept = (all i).rest; len = lengths i }
+
+pub write32-append : (xs ys : List ℕ) (s : Held Acc)
+    → write32 ys (write32 xs s) ≡ write32 (xs ++ ys) s
+write32-append xs ys s = more-append 16 stripe32 (2 ^ 64) xs ys s omega (omega (length-append xs ys))
+
+pub digest32-new : (seed : ℕ) (bytes : List ℕ)
+    → digest32 (write32 bytes (new32 seed)) ≡ xxh32 seed bytes
+unfolding digest32 end32 more xxh32
+digest32-new seed bytes =
+    let len : (0 + length bytes) % 2 ^ 64 % 2 ^ 32 ≡ length bytes % 2 ^ 32 = omega in rw len refl
+
+pub write64-append : (xs ys : List ℕ) (s : Held Acc)
+    → write64 ys (write64 xs s) ≡ write64 (xs ++ ys) s
+write64-append xs ys s = more-append 32 stripe64 (2 ^ 64) xs ys s omega (omega (length-append xs ys))
+
+pub digest64-new : (seed : ℕ) (bytes : List ℕ)
+    → digest64 (write64 bytes (new64 seed)) ≡ xxh64 seed bytes
+unfolding digest64 end64 more xxh64
+digest64-new seed bytes =
+    let len : (0 + length bytes) % 2 ^ 64 % 2 ^ 64 ≡ length bytes % 2 ^ 64 = omega in rw len refl

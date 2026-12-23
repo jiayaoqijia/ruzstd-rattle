@@ -1,0 +1,274 @@
+// Copyright 2026 The twox-hash-rattle Authors
+// Copyright 2026 The murmur3-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! XXH32. A stripe holds four little-endian 32-bit words.
+
+use crate::words::{next32, put};
+use std::marker::Model;
+
+const P1: u32 = 0x9e3779b1;
+const P2: u32 = 0x85ebca77;
+const P3: u32 = 0xc2b2ae3d;
+const P4: u32 = 0x27d4eb2f;
+const P5: u32 = 0x165667b1;
+
+#[derive(Clone, Copy)]
+struct Acc {
+    seed: u32,
+    large: bool,
+    a: u32,
+    b: u32,
+    c: u32,
+    d: u32,
+}
+
+impl Model for Acc {
+    ghost Value = { specs.Acc };
+    ghost Acc = {
+        λ seed large a b c d. record {
+            seed = seed; large = large; a = a; b = b; c = c; d = d
+        }
+    };
+}
+
+#[inline(always)]
+fn init(seed: u32) -> Acc
+    ensures { result ≡ specs.init32 seed }
+{
+    Acc {
+        seed,
+        large: false,
+        a: seed.wrapping_add(P1).wrapping_add(P2),
+        b: seed.wrapping_add(P2),
+        c: seed,
+        d: seed.wrapping_sub(P1),
+    }
+}
+
+#[inline(always)]
+fn round(acc: u32, lane: u32) -> u32
+    ensures { result ≡ specs.round32 acc lane }
+{
+    acc.wrapping_add(lane.wrapping_mul(P2)).rotate_left(13).wrapping_mul(P1)
+}
+
+#[inline(always)]
+fn load(bytes: &[u8]) -> (u32, u32, u32, u32)
+    ensures {
+        result
+          ≡ (specs.lane32 0 bytes.now, specs.lane32 1 bytes.now, specs.lane32 2 bytes.now,
+              specs.lane32 3 bytes.now)
+    }
+{
+    let (k1, rest) = next32(bytes);
+    let (k2, rest) = next32(rest);
+    let (k3, rest) = next32(rest);
+    let (k4, _) = next32(rest);
+    (k1, k2, k3, k4)
+}
+
+#[inline(always)]
+fn mix(h: Acc, block: &[u8; 16]) -> Acc
+    ensures { result ≡ specs.stripe32 block.now h }
+{
+    let (x, y, z, w) = load(block);
+    Acc {
+        seed: h.seed,
+        large: true,
+        a: round(h.a, x),
+        b: round(h.b, y),
+        c: round(h.c, z),
+        d: round(h.d, w),
+    }
+}
+
+#[inline(always)]
+fn sum(h: Acc) -> u32
+    ensures { result ≡ specs.sum32 h }
+{
+    h.a.rotate_left(1)
+        .wrapping_add(h.b.rotate_left(7))
+        .wrapping_add(h.c.rotate_left(12))
+        .wrapping_add(h.d.rotate_left(18))
+}
+
+#[inline(always)]
+fn narrow(x: u32, bytes: &[u8; 4]) -> u32
+    ensures { result ≡ specs.four32 bytes.now x }
+{
+    let lane = u32::from_le_bytes(*bytes);
+    x.wrapping_add(lane.wrapping_mul(P3)).rotate_left(17).wrapping_mul(P4)
+}
+
+#[inline(always)]
+fn byte(x: u32, b: u8) -> u32
+    ensures { result ≡ specs.byte32 x b }
+{
+    x.wrapping_add((b as u32).wrapping_mul(P5)).rotate_left(11).wrapping_mul(P1)
+}
+
+#[inline(always)]
+fn settle(h: Acc, bytes: &[u8]) -> (Acc, &[u8])
+    ensures { record { h = result.0; rest = result.1.now } ≡ specs.settle 16 specs.stripe32 bytes.now h }
+{
+    let mut h = h;
+    let mut rest = bytes;
+    while let Some((block, others)) = rest.split_first_chunk::<16>() {
+        h = mix(h, block);
+        rest = others;
+    }
+    (h, rest)
+}
+
+#[inline(always)]
+fn fours(h: u32, bytes: &[u8]) -> (u32, &[u8])
+    ensures { record { h = result.0; rest = result.1.now } ≡ specs.settle 4 specs.four32 bytes.now h }
+{
+    let mut h = h;
+    let mut rest = bytes;
+    while let Some((block, others)) = rest.split_first_chunk::<4>() {
+        h = narrow(h, block);
+        rest = others;
+    }
+    (h, rest)
+}
+
+#[inline(always)]
+fn last(x: u32, bytes: &[u8]) -> u32
+    ensures { result ≡ specs.last32 x bytes.now }
+{
+    let mut x = x;
+    for &b in bytes {
+        x = byte(x, b);
+    }
+    x
+}
+
+#[inline(always)]
+fn avalanche(x: u32) -> u32
+    ensures { result ≡ specs.avalanche32 x }
+{
+    let y = (x ^ (x >> 15)).wrapping_mul(P2);
+    let z = (y ^ (y >> 13)).wrapping_mul(P3);
+    z ^ (z >> 16)
+}
+
+#[inline(always)]
+fn base(h: Acc) -> u32
+    ensures { result ≡ specs.base32 h }
+{
+    if h.large { sum(h) } else { h.seed.wrapping_add(P5) }
+}
+
+#[inline(always)]
+fn end(h: Acc, len: u64, tail: &[u8]) -> u32
+    ensures { result ≡ specs.end32 h len tail.now }
+{
+    let x = base(h).wrapping_add((len % 0x1_0000_0000) as u32);
+    let (x, tail) = fours(x, tail);
+    avalanche(last(x, tail))
+}
+
+/// XXH32 with a caller-supplied seed.
+#[derive(Clone, Copy)]
+pub struct XxHash32 {
+    h: Acc,
+    buffer: [u8; 16],
+    len: u64,
+}
+
+impl Model for XxHash32 {
+    ghost Value = { specs.Held specs.Acc };
+    ghost XxHash32 = { λ h buffer len. record { h = h; kept = take (len % 16) buffer; len = len } };
+}
+
+impl Default for XxHash32 {
+    ghost is_default = { λ it. it ≡ specs.new32 0 };
+
+    fn default() -> XxHash32 {
+        XxHash32::with_seed(0)
+    }
+}
+
+impl XxHash32 {
+    /// Hash one slice directly, without buffering.
+    #[inline]
+    pub fn oneshot(seed: u32, data: &[u8]) -> u32
+        ensures { result ≡ specs.xxh32 seed data.now }
+    {
+        let (h, tail) = settle(init(seed), data);
+        end(h, data.len() as u64, tail)
+    }
+
+    /// Start an empty stream.
+    #[inline]
+    pub fn with_seed(seed: u32) -> XxHash32
+        ensures { result ≡ specs.new32 seed }
+    {
+        XxHash32 { h: init(seed), buffer: [0; 16], len: 0 }
+    }
+
+    #[inline]
+    pub fn seed(&self) -> u32
+        ensures { result ≡ self.now.h.seed }
+    {
+        self.h.seed
+    }
+
+    /// Bytes seen modulo 2^64.
+    #[inline]
+    pub fn total_len(&self) -> u64
+        ensures { result ≡ self.now.len }
+    {
+        self.len
+    }
+
+    #[inline]
+    pub fn total_len_32(&self) -> u32
+        ensures { result ≡ self.now.len % 2 ^ 32 }
+    {
+        (self.len % 0x1_0000_0000) as u32
+    }
+
+    /// Adds bytes to the input. Where it is cut makes no difference.
+    #[inline]
+    pub fn write(&mut self, bytes: &[u8])
+        ensures { self.new ≡ specs.write32 bytes.now self.old }
+    {
+        let filled = (self.len % 16) as usize;
+        self.len = self.len.wrapping_add(bytes.len() as u64);
+        if bytes.len() < 16 - filled {
+            put(&mut self.buffer, filled, bytes);
+            return;
+        }
+        let mut h = self.h;
+        let mut rest = bytes;
+        if filled != 0 {
+            let (first, others) = bytes.split_at(16 - filled);
+            put(&mut self.buffer, filled, first);
+            h = mix(h, &self.buffer);
+            rest = others;
+        }
+        let (h, rest) = settle(h, rest);
+        self.h = h;
+        put(&mut self.buffer, 0, rest);
+    }
+
+    /// Read the current digest without consuming the stream.
+    #[inline]
+    pub fn finish_32(&self) -> u32
+        ensures { result ≡ specs.digest32 self.now }
+    {
+        let kept = self.buffer.split_at((self.len % 16) as usize).0;
+        end(self.h, self.len, kept)
+    }
+
+    /// Zero-extend the 32-bit digest.
+    #[inline]
+    pub fn finish(&self) -> u64
+        ensures { result ≡ specs.digest32 self.now }
+    {
+        self.finish_32() as u64
+    }
+}

@@ -1,0 +1,190 @@
+-- Copyright 2026 The ruzstd-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What each loop keeps, and what it uses up.
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, eqb, false, leb, length, ltb, true, ℕ, ◌%◌, ◌*◌,
+    ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from native.List use get_or, replicate, take, drop
+from Rattle.ruzstd.specs use canon_from, consumed, fits, group, grow, holds, le_at, lens_of
+from Rattle.ruzstd.crate.given use
+    bits-impl-Back-refill-given, fse-width-given, fse-read_counts-given, fse-build-given, fse-build_from-given,
+    huff-skip_padding-given, huff-read_weights-given, huff-build_table-given, huff-decode_stream-given,
+    block-sequences-given, block-execute-given, block-copy_match-given, frame-le-given, frame-frame-given, frame-all-given, frame-first-given
+
+abbrev pub bits-impl-Back-refill {𝓁} : bits-impl-Back-refill-given {𝓁, _}
+bits-impl-Back-refill = record {
+  fill = λ now.
+    (now.self.old.len ≡ now.args.self.old.len) × (now.self.old.zeros ≡ now.args.self.old.zeros)
+    × (consumed now.self.old ≡ consumed now.args.self.old) × (now.args.self.old.nb ≤ now.self.old.nb)
+    × fits now.self.old × (length now.src.now ≡ now.self.old.len) × holds now.src.now now.self.old;
+  fill-measure = λ now. now.self.idx;
+}
+
+abbrev pub fse-width {𝓁} : fse-width-given {𝓁, _}
+fse-width = record {
+  grow = λ now. (now.k ≤ 32) × ((1 ≤ now.k) → 2 ^ (now.k - 1) ≤ now.x);
+  grow-measure = λ now. 32 - now.k;
+}
+
+abbrev pub fse-read_counts {𝓁} : fse-read_counts-given {𝓁, _}
+fse-read_counts = record {
+  probs = λ now.
+    (now.counter ≤ now.sum) × (now.sum ≡ 2 ^ now.log) × (5 ≤ now.log) × (now.log ≤ now.max_log)
+    × (now.c.n ≤ now.max_sym + 1) × (now.r.pos ≤ 8 * length now.src.now);
+  probs-measure = λ now. now.max_sym + 2 - now.c.n;
+  zeros = λ now.
+    (now.counter ≤ now.sum) × (now.sum ≡ 2 ^ now.log) × (5 ≤ now.log) × (now.log ≤ now.max_log)
+    × (now.c.n ≤ now.max_sym + 1) × (now.r.pos ≤ 8 * length now.src.now) × (1 ≤ now.start) × (now.start ≤ now.c.n);
+  zeros-measure = λ now. now.max_sym + 2 - now.c.n;
+  fill = λ now.
+    (now.counter ≤ now.sum) × (now.sum ≡ 2 ^ now.log) × (5 ≤ now.log) × (now.log ≤ now.max_log)
+    × (now.c.n + now.s ≤ now.max_sym + 1) × (now.r.pos ≤ 8 * length now.src.now) × (now.k ≤ now.s)
+    × (1 ≤ now.start) × (now.start ≤ now.c.n);
+  fill-measure = λ now. now.s - now.k;
+}
+
+abbrev pub fse-build {𝓁} : fse-build-given {𝓁, _}
+fse-build = record {
+  minus = λ now. (now.high ≤ now.size) × (now.size ≡ 2 ^ now.log) × (now.t.log ≡ now.log);
+  minus-measure = λ now. now.c.n - now.s;
+  spread = λ now.
+    (now.high ≤ now.size) × (now.size ≡ 2 ^ now.log) × (now.mask ≡ now.size - 1) × (now.pos < now.size)
+    × (now.t.log ≡ now.log);
+  spread-measure = λ now. now.c.n - now.s;
+  states = λ now.
+    (now.high ≤ now.size) × (now.size ≡ 2 ^ now.log) × (now.mask ≡ now.size - 1) × (now.pos < now.size)
+    × (now.t.log ≡ now.log) × (now.s < now.c.now.n);
+  states-measure = λ now. now.size - now.i;
+  skip = λ now.
+    (now.high ≤ now.size) × (now.size ≡ 2 ^ now.log) × (now.mask ≡ now.size - 1) × (now.pos < now.size)
+    × (now.t.log ≡ now.log) × (now.s < now.c.now.n) × (now.i < now.size);
+  skip-measure = λ now. now.size - now.f;
+  cells = λ now. (now.high ≤ now.size) × (now.size ≡ 2 ^ now.log) × (now.t.log ≡ now.log);
+  cells-measure = λ now. now.high - now.i;
+}
+
+abbrev pub fse-build_from {𝓁} : fse-build_from-given {𝓁, _}
+fse-build_from = record {
+  copy = λ now. now.c.n ≡ length now.v.now;
+  copy-measure = λ now. length now.v - now.i;
+}
+
+abbrev pub huff-skip_padding {𝓁} : huff-skip_padding-given {𝓁, _}
+huff-skip_padding = record {
+  pad = λ now.
+    (now.r.old.len ≡ now.args.r.old.len) × (now.r.old.zeros ≤ now.args.r.old.zeros + now.skipped)
+    × (consumed now.args.r.old ≤ consumed now.r.old) × (now.skipped ≤ 9) × fits now.r.old
+    × (length now.src.now ≡ now.r.old.len) × holds now.src.now now.r.old;
+  pad-measure = λ now. 9 - now.skipped;
+}
+
+abbrev pub huff-read_weights {𝓁} : huff-read_weights-given {𝓁, _}
+huff-read_weights = record {
+  weights = λ now.
+    (now.ws.n ≤ 255) × (now.r.len ≡ length now.stream.now) × (now.r.zeros ≤ 8 * now.r.len + 128)
+    × (now.t.log ≤ 6) × fits now.r × holds now.stream.now now.r;
+  weights-measure = λ now. 300 - now.ws.n;
+  nibbles = λ now. (now.n ≡ now.header - 127) × (now.n ≤ 128) × (now.need ≡ (now.n + 1) / 2)
+    × (now.need ≤ length now.src.now - 1);
+  nibbles-measure = λ now. now.n - now.i;
+}
+
+abbrev pub huff-build_table {𝓁} : huff-build_table-given {𝓁, _}
+huff-build_table = record {
+  sum = λ now. now.sum ≤ now.i * 1024;
+  sum-measure = λ now. now.ws.n - now.i;
+  bits = λ now. (now.max_bits ≤ 11) × (1 ≤ now.max_bits) × (now.last ≤ now.max_bits) × (1 ≤ now.last)
+    × (now.i ≤ now.ws.now.n) × (take now.i now.nbits ≡ lens_of now.ws.now.w now.max_bits now.i)
+    × ((x : ℕ) → now.i ≤ x → get_or now.nbits x 0 ≡ 0);
+  bits-measure = λ now. now.ws.n - now.i;
+  groups = λ now.
+    (now.max_bits ≤ 11) × (1 ≤ now.max_bits) × (now.size ≡ 2 ^ now.max_bits) × (now.h.bits ≡ now.max_bits)
+    × (now.count ≡ now.ws.now.n + 1) × (now.j ≤ now.max_bits) × (now.pos ≤ now.size)
+    × (take now.pos now.h.cells ≡ canon_from (take now.count now.nbits) now.max_bits now.j)
+    × (take now.count now.nbits ≡ lens_of now.ws.now.w now.max_bits now.ws.now.n ++ [ now.max_bits + 1 - now.last ]);
+  groups-measure = λ now. now.max_bits - now.j;
+  syms = λ now.
+    (now.max_bits ≤ 11) × (1 ≤ now.max_bits) × (now.size ≡ 2 ^ now.max_bits) × (now.h.bits ≡ now.max_bits)
+    × (now.count ≡ now.ws.now.n + 1) × (now.j < now.max_bits) × (now.pos ≤ now.size) × (now.b ≡ now.max_bits - now.j)
+    × (now.len ≡ 2 ^ now.j) × (now.s ≤ now.count)
+    × (take now.pos now.h.cells
+       ≡ canon_from (take now.count now.nbits) now.max_bits now.j ++ group (take now.count now.nbits) now.len now.b now.s)
+    × (take now.count now.nbits ≡ lens_of now.ws.now.w now.max_bits now.ws.now.n ++ [ now.max_bits + 1 - now.last ]);
+  syms-measure = λ now. now.count - now.s;
+  fill = λ now.
+    (now.max_bits ≤ 11) × (1 ≤ now.max_bits) × (now.size ≡ 2 ^ now.max_bits) × (now.h.bits ≡ now.max_bits)
+    × (now.count ≡ now.ws.now.n + 1) × (now.j < now.max_bits) × (now.pos + now.len ≤ now.size) × (now.b ≡ now.max_bits - now.j)
+    × (now.len ≡ 2 ^ now.j) × (now.s < now.count) × (now.k ≤ now.len) × (now.cell ≡ now.s + 256 * now.b)
+    × (get_or (take now.count now.nbits) now.s 0 ≡ now.b)
+    × (take (now.pos + now.k) now.h.cells
+       ≡ canon_from (take now.count now.nbits) now.max_bits now.j ++ group (take now.count now.nbits) now.len now.b now.s
+         ++ replicate now.k now.cell)
+    × (take now.count now.nbits ≡ lens_of now.ws.now.w now.max_bits now.ws.now.n ++ [ now.max_bits + 1 - now.last ]);
+  fill-measure = λ now. now.len - now.k;
+}
+
+abbrev pub huff-decode_stream {𝓁} : huff-decode_stream-given {𝓁, _}
+huff-decode_stream = record {
+  symbols = λ now.
+    (now.r.len ≡ length now.src.now) × fits now.r × holds now.src.now now.r × (now.at ≤ now.d) × (now.d ≤ now.end) × (now.end ≤ length now.out.old)
+    × (length now.out.old ≡ length now.args.out.old) × (now.bits ≡ now.h.now.bits)
+    × (now.mask ≡ 2 ^ now.bits - 1) × (now.st ≤ now.mask);
+  symbols-measure = λ now. length now.out - now.d;
+}
+
+abbrev pub block-sequences {𝓁} : block-sequences-given {𝓁, _}
+block-sequences = record {
+  seqs = λ now.
+    (now.r.len ≡ length now.stream.now) × fits now.r × holds now.stream.now now.r × (now.r.zeros ≤ 8 * now.r.len + 1024)
+    × (length now.sc.old.seqs ≡ now.k) × (now.k ≤ now.num);
+  seqs-measure = λ now. now.num - now.k;
+}
+
+abbrev pub block-execute {𝓁} : block-execute-given {𝓁, _}
+block-execute = record {
+  seqs = λ now.
+    (now.d0 ≤ now.d) × (now.d ≤ length now.out.old) × (length now.out.old ≡ length now.args.out.old)
+    × (now.lp ≤ length now.sc.old.lits) × (now.d - now.d0 ≤ now.max_block);
+  seqs-measure = λ now. length now.sc.seqs - now.k;
+}
+
+abbrev pub block-copy_match {𝓁} : block-copy_match-given {𝓁, _}
+block-copy_match = record {
+  chunks = λ now.
+    (now.done ≤ now.ml) × (now.from + now.off ≡ now.d) × (1 ≤ now.off) × (now.d + now.ml ≤ length now.args.out.old)
+    × (now.out.old ≡ grow (take now.d now.args.out.old) now.off now.done ++ drop (now.d + now.done) now.args.out.old);
+  chunks-measure = λ now. now.ml - now.done;
+}
+
+abbrev pub frame-le {𝓁} : frame-le-given {𝓁, _}
+frame-le = record {
+  bytes = λ now. (now.k ≤ now.n) × (now.v < 2 ^ (8 * (now.n - now.k)))
+    × (now.v ≡ le_at now.input.now (now.at + now.k) (now.n - now.k));
+  bytes-measure = λ now. now.k;
+}
+
+abbrev pub frame-frame {𝓁} : frame-frame-given {𝓁, _}
+frame-frame = record {
+  blocks = λ now.
+    (now.at < now.i) × (now.i ≤ length now.input.now) × (now.d ≤ now.fs) × (now.fs ≤ now.o)
+    × (now.o ≤ length now.out.old) × (length now.out.old ≡ length now.args.out.old)
+    × (now.max_block ≤ 131072);
+  blocks-measure = λ now. length now.input - now.i;
+}
+
+abbrev pub frame-all {𝓁} : frame-all-given {𝓁, _}
+frame-all = record {
+  frames = λ now. (now.i ≤ length now.input.now) × (now.o ≤ length now.out.old) × (length now.out.old ≡ length now.args.out.old);
+  frames-measure = λ now. length now.input - now.i;
+}
+
+abbrev pub frame-first {𝓁} : frame-first-given {𝓁, _}
+frame-first = record {
+  skip = λ now. (now.i ≤ length now.input.now) × (length now.out.old ≡ length now.args.out.old) × (now.out.old ≡ now.args.out.old);
+  skip-measure = λ now. length now.input - now.i;
+}

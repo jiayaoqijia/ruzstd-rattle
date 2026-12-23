@@ -1,0 +1,14 @@
+// Copyright 2026 The twox-hash-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! XXH32 and XXH64 for byte slices and streams. Both hashes are non-cryptographic.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod words;
+mod xxhash32;
+mod xxhash64;
+
+pub use xxhash32::XxHash32;
+pub use xxhash64::XxHash64;

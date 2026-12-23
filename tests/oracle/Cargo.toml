@@ -1,0 +1,13 @@
+[package]
+name = "ruzstd-oracle"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+
+[dependencies]
+ruzstd = "=0.9.1"
+twox-hash = { version = "2", default-features = false, features = ["xxhash64"] }
+
+[profile.release]
+debug = false

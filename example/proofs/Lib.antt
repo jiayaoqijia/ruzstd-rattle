@@ -1,0 +1,20 @@
+-- Copyright 2026 The ruzstd-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_lists
+from std.List use append_assoc
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌, ◌+◌, ◌^◌
+from Rattle.ruzstd.specs use cell_of
+from Rattle.ruzstd.specs.Lemmas use cell-covers
+
+pub ruleset default_tactic = (auto, with_lists, append_assoc)
+
+-- An example of the lemmas for callers: in a table of 64 states, each state lies in the range of one cell of a symbol
+-- that has 5 of them, whose smallest power of two at least 5 is 8.
+
+pub five-of-sixty-four : (x : ℕ) → x < 64 →
+    (k : ℕ) × (k < 5) × ((cell_of 6 3 5 k).0 ≤ x) × (x < (cell_of 6 3 5 k).0 + 2 ^ (cell_of 6 3 5 k).1)
+five-of-sixty-four x lt = cell-covers 6 3 5 x (omega) (omega) (omega) (omega) lt

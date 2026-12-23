@@ -1,0 +1,339 @@
+-- Copyright 2026 The twox-hash-rattle Authors
+-- Copyright 2026 The murmur3-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Steps
+
+from Prim.Native.Nat use bit_xor, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Sequences.Slice use Gets
+from Rattle.twox_hash.crate.needs use
+    words-put-returns-goal, xxhash32-avalanche-returns-goal, xxhash32-base-returns-goal,
+    xxhash32-byte-returns-goal, xxhash32-end-returns-goal, xxhash32-fours-loop-rest-preserved-goal,
+    xxhash32-fours-returns-goal, xxhash32-impl-XxHash32-finish_32-returns-goal,
+    xxhash32-impl-XxHash32-oneshot-returns-goal, xxhash32-impl-XxHash32-write-put-2-requires-goal,
+    xxhash32-impl-XxHash32-write-returns-goal, xxhash32-impl-XxHash32-write-returns-then-len-filled-goal,
+    xxhash32-init-returns-goal, xxhash32-mix-returns-goal, xxhash32-narrow-returns-goal,
+    xxhash32-round-returns-goal, xxhash32-settle-loop-rest-preserved-goal, xxhash32-settle-returns-goal,
+    xxhash32-sum-returns-goal, xxhash64-avalanche-returns-goal, xxhash64-base-returns-goal,
+    xxhash64-byte-returns-goal, xxhash64-converge-returns-goal, xxhash64-eights-loop-rest-preserved-goal,
+    xxhash64-eights-returns-goal, xxhash64-end-returns-goal, xxhash64-fours-loop-rest-preserved-goal,
+    xxhash64-fours-returns-goal, xxhash64-impl-XxHash64-finish-returns-goal,
+    xxhash64-impl-XxHash64-oneshot-returns-goal, xxhash64-impl-XxHash64-write-put-2-requires-goal,
+    xxhash64-impl-XxHash64-write-returns-goal, xxhash64-impl-XxHash64-write-returns-then-len-filled-goal,
+    xxhash64-init-returns-goal, xxhash64-merge-returns-goal, xxhash64-mix-returns-goal,
+    xxhash64-narrow-returns-goal, xxhash64-round-returns-goal, xxhash64-settle-loop-rest-preserved-goal,
+    xxhash64-settle-returns-goal, xxhash64-sum-returns-goal, xxhash64-wide-returns-goal
+from Rattle.twox_hash.crate.proofs.Steps use
+    block_by, filled_by, gets_none, gets_some, left_by, long_by, pasted, put_by, short_by
+from Rattle.twox_hash.specs.Lemmas use settle-few
+from Rattle.twox_hash.specs.XXHash use
+    avalanche32, avalanche64, base32, base64, byte32, byte64, converge64, eight, end32, end64, four32, four64,
+    init32, init64, merge, round32, round64, settle, stripe32, stripe64, sum32, sum64, xxh32, xxh64
+from Rattle.twox_hash.specs.Stream use
+    digest32, digest64, write32, write64
+from native.List use drop, length, take
+from std.List use ◌++◌
+from std.Logic use inl, inr
+from std.Option use Option, none
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (auto)
+
+-- `split_first_chunk` gave nothing.
+too_few : {A : Type 0} {size n : ℕ} {Picks : A → Type 0} {result : Option A}
+    → Gets (size ≤ n) Picks result
+    → result ≡ none
+    → n < size
+too_few gets is = let no = gets_none gets is in omega no
+
+pub words-put-returns {𝓁} : words-put-returns-goal {𝓁}
+words-put-returns known =
+    known.end-target
+    ∙ put_by known.args.target.old known.args.source.now known.borrow-split_at_mut.new
+        known.split_at_mut.result.0.old known.split_at_mut.result.0.new known.split_at_mut.result.1.old
+        known.split_at_mut.result.1.new known.split_at_mut-2.result.0.new known.split_at_mut-2.result.1.old
+        known.split_at_mut-2.result.1.new known.args.at known.len.result known.len.ensures.value
+        known.split_at_mut.ensures.front known.split_at_mut.ensures.rest known.split_at_mut.ensures.writes_back
+        known.end-value-2.0 known.split_at_mut-2.ensures.rest
+        (known.end-value-2.1.0 ∙ known.split_at_mut-2.ensures.writes_back)
+        (known.end-value.0 ∙ known.copy_from_slice.ensures.value) known.end-value.1.0
+
+pub xxhash32-settle-loop-rest-preserved {𝓁} : xxhash32-settle-loop-rest-preserved-goal {𝓁}
+xxhash32-settle-loop-rest-preserved known =
+    let parts = gets_some known.split_first_chunk.ensures.value known.in-Some.is in
+    block_by 16 stripe32 known.loop-rest.rest.now known.in-Some.field-0.0.now known.in-Some.field-0.1.now
+      known.loop-rest.h known.mix-h.result omega parts.0 parts.1.0 parts.1.1 known.mix-h.ensures.value
+    ∙ known.loop-rest.invariant
+
+pub xxhash32-settle-returns {𝓁} : xxhash32-settle-returns-goal {𝓁}
+xxhash32-settle-returns known =
+    let few : length known.loop-rest.rest.now < 16 =
+      too_few known.split_first_chunk.ensures.value known.in-None.is in
+    sym (settle-few 16 stripe32 known.loop-rest.rest.now known.loop-rest.h few) ∙ known.loop-rest.invariant
+
+pub xxhash32-fours-loop-rest-preserved {𝓁} : xxhash32-fours-loop-rest-preserved-goal {𝓁}
+xxhash32-fours-loop-rest-preserved known =
+    let parts = gets_some known.split_first_chunk.ensures.value known.in-Some.is in
+    block_by 4 four32 known.loop-rest.rest.now known.in-Some.field-0.0.now known.in-Some.field-0.1.now
+      known.loop-rest.h known.narrow-h.result omega parts.0 parts.1.0 parts.1.1 known.narrow-h.ensures.value
+    ∙ known.loop-rest.invariant
+
+pub xxhash32-fours-returns {𝓁} : xxhash32-fours-returns-goal {𝓁}
+xxhash32-fours-returns known =
+    let few : length known.loop-rest.rest.now < 4 =
+      too_few known.split_first_chunk.ensures.value known.in-None.is in
+    sym (settle-few 4 four32 known.loop-rest.rest.now known.loop-rest.h few) ∙ known.loop-rest.invariant
+
+pub xxhash32-impl-XxHash32-write-returns-then-len-filled {𝓁}
+    : xxhash32-impl-XxHash32-write-returns-then-len-filled-goal {𝓁}
+xxhash32-impl-XxHash32-write-returns-then-len-filled known =
+    let len : known.wrapping_add-len.result ≡ (known.fields_of-self.len + length known.args.bytes.now) % 2 ^ 64 =
+      omega (known.wrapping_add-len.ensures.value, known.len.ensures.value) in
+    let few : known.fields_of-self.len % 16 + length known.args.bytes.now < 16 =
+      omega (known.filled.is, known.len-2.ensures.value, known.if-len-filled.is) in
+    known.end-self
+    ∙ short_by 16 stripe32 (2 ^ 64) (known.fields_of-self.len % 16) (known.wrapping_add-len.result % 16)
+        known.wrapping_add-len.result known.fields_of-self.h known.fields_of-self.len known.fields_of-self.buffer
+        known.borrow-put.new known.args.bytes.now known.ranges-fields_of-self.self-buffer-length few (omega (len, few))
+        (known.put.ensures.value ∙ ap (λ n. pasted n known.fields_of-self.buffer known.args.bytes.now) known.filled.is)
+        len
+    ∙ ap (write32 known.args.bytes.now) (sym known.fields_of-self.is)
+
+pub xxhash32-impl-XxHash32-write-put-2-requires {𝓁} : xxhash32-impl-XxHash32-write-put-2-requires-goal {𝓁}
+xxhash32-impl-XxHash32-write-put-2-requires known =
+    let left = left_by 16 stripe32 known.if-filled-ne0.rest.now known.settle-h.result.1.now known.if-filled-ne0.h
+      known.settle-h.result.0 omega known.settle-h.ensures.value in
+    omega (left, known.ranges-if-filled-ne0.self-buffer-length)
+
+pub xxhash32-impl-XxHash32-write-returns {𝓁} : xxhash32-impl-XxHash32-write-returns-goal {𝓁}
+xxhash32-impl-XxHash32-write-returns known =
+    let at : ℕ = known.fields_of-self.len % 16 in
+    let len : known.wrapping_add-len.result ≡ (known.fields_of-self.len + length known.args.bytes.now) % 2 ^ 64 =
+      omega (known.wrapping_add-len.ensures.value, known.len.ensures.value) in
+    let enough : 16 - at ≤ length known.args.bytes.now =
+      omega (known.filled.is, known.len-2.ensures.value, known.if-len-filled.is) in
+    let all : settle 16 stripe32 known.if-filled-ne0.rest.now known.if-filled-ne0.h
+        ≡ settle 16 stripe32 (take at known.fields_of-self.buffer ++ known.args.bytes.now) known.fields_of-self.h =
+      elim known.if-filled-ne0.branch [
+          inl way ↦
+            (λ i. settle 16 stripe32 (way.rest-is i).now (way.h-is i))
+            ∙ filled_by 16 stripe32 at known.fields_of-self.h way.mix-h.result known.fields_of-self.buffer
+                way.borrow-put-then-filled-ne0.new known.args.bytes.now way.split_at-first.result.0.now
+                way.split_at-first.result.1.now omega known.ranges-fields_of-self.self-buffer-length omega enough
+                (way.split_at-first.ensures.front ∙ ap (λ n. take (16 - n) known.args.bytes.now) known.filled.is)
+                (way.split_at-first.ensures.rest ∙ ap (λ n. drop (16 - n) known.args.bytes.now) known.filled.is)
+                (way.put-then-filled-ne0.ensures.value
+                  ∙ ap (λ n. pasted n known.fields_of-self.buffer way.split_at-first.result.0.now) known.filled.is)
+                way.mix-h.ensures.value
+        | inr way ↦
+            (λ i. settle 16 stripe32 (way.rest-is i).now (way.h-is i))
+            ∙ ap (λ n. settle 16 stripe32 (take n known.fields_of-self.buffer ++ known.args.bytes.now)
+                  known.fields_of-self.h)
+                (sym way.if-filled-ne0.is ∙ known.filled.is)
+        ] in
+    known.end-self
+    ∙ long_by 16 stripe32 (2 ^ 64) at (known.wrapping_add-len.result % 16) known.wrapping_add-len.result
+        known.fields_of-self.h known.settle-h.result.0 known.fields_of-self.len known.fields_of-self.buffer
+        known.if-filled-ne0.self-buffer known.borrow-put-2.new known.args.bytes.now known.settle-h.result.1.now
+        known.ranges-fields_of-self.self-buffer-length omega (omega len) (known.settle-h.ensures.value ∙ all)
+        known.put-2.ensures.value len
+    ∙ ap (write32 known.args.bytes.now) (sym known.fields_of-self.is)
+
+pub xxhash64-settle-loop-rest-preserved {𝓁} : xxhash64-settle-loop-rest-preserved-goal {𝓁}
+xxhash64-settle-loop-rest-preserved known =
+    let parts = gets_some known.split_first_chunk.ensures.value known.in-Some.is in
+    block_by 32 stripe64 known.loop-rest.rest.now known.in-Some.field-0.0.now known.in-Some.field-0.1.now
+      known.loop-rest.h known.mix-h.result omega parts.0 parts.1.0 parts.1.1 known.mix-h.ensures.value
+    ∙ known.loop-rest.invariant
+
+pub xxhash64-settle-returns {𝓁} : xxhash64-settle-returns-goal {𝓁}
+xxhash64-settle-returns known =
+    let few : length known.loop-rest.rest.now < 32 =
+      too_few known.split_first_chunk.ensures.value known.in-None.is in
+    sym (settle-few 32 stripe64 known.loop-rest.rest.now known.loop-rest.h few) ∙ known.loop-rest.invariant
+
+pub xxhash64-fours-loop-rest-preserved {𝓁} : xxhash64-fours-loop-rest-preserved-goal {𝓁}
+xxhash64-fours-loop-rest-preserved known =
+    let parts = gets_some known.split_first_chunk.ensures.value known.in-Some.is in
+    block_by 4 four64 known.loop-rest.rest.now known.in-Some.field-0.0.now known.in-Some.field-0.1.now
+      known.loop-rest.h known.narrow-h.result omega parts.0 parts.1.0 parts.1.1 known.narrow-h.ensures.value
+    ∙ known.loop-rest.invariant
+
+pub xxhash64-fours-returns {𝓁} : xxhash64-fours-returns-goal {𝓁}
+xxhash64-fours-returns known =
+    let few : length known.loop-rest.rest.now < 4 =
+      too_few known.split_first_chunk.ensures.value known.in-None.is in
+    sym (settle-few 4 four64 known.loop-rest.rest.now known.loop-rest.h few) ∙ known.loop-rest.invariant
+
+pub xxhash64-eights-loop-rest-preserved {𝓁} : xxhash64-eights-loop-rest-preserved-goal {𝓁}
+xxhash64-eights-loop-rest-preserved known =
+    let parts = gets_some known.split_first_chunk.ensures.value known.in-Some.is in
+    block_by 8 eight known.loop-rest.rest.now known.in-Some.field-0.0.now known.in-Some.field-0.1.now
+      known.loop-rest.h known.wide-h.result omega parts.0 parts.1.0 parts.1.1 known.wide-h.ensures.value
+    ∙ known.loop-rest.invariant
+
+pub xxhash64-eights-returns {𝓁} : xxhash64-eights-returns-goal {𝓁}
+xxhash64-eights-returns known =
+    let few : length known.loop-rest.rest.now < 8 =
+      too_few known.split_first_chunk.ensures.value known.in-None.is in
+    sym (settle-few 8 eight known.loop-rest.rest.now known.loop-rest.h few) ∙ known.loop-rest.invariant
+
+pub xxhash64-impl-XxHash64-write-returns-then-len-filled {𝓁}
+    : xxhash64-impl-XxHash64-write-returns-then-len-filled-goal {𝓁}
+xxhash64-impl-XxHash64-write-returns-then-len-filled known =
+    let len : known.wrapping_add-len.result ≡ (known.fields_of-self.len + length known.args.bytes.now) % 2 ^ 64 =
+      omega (known.wrapping_add-len.ensures.value, known.len.ensures.value) in
+    let few : known.fields_of-self.len % 32 + length known.args.bytes.now < 32 =
+      omega (known.filled.is, known.len-2.ensures.value, known.if-len-filled.is) in
+    known.end-self
+    ∙ short_by 32 stripe64 (2 ^ 64) (known.fields_of-self.len % 32) (known.wrapping_add-len.result % 32)
+        known.wrapping_add-len.result known.fields_of-self.h known.fields_of-self.len known.fields_of-self.buffer
+        known.borrow-put.new known.args.bytes.now known.ranges-fields_of-self.self-buffer-length few (omega (len, few))
+        (known.put.ensures.value ∙ ap (λ n. pasted n known.fields_of-self.buffer known.args.bytes.now) known.filled.is)
+        len
+    ∙ ap (write64 known.args.bytes.now) (sym known.fields_of-self.is)
+
+pub xxhash64-impl-XxHash64-write-put-2-requires {𝓁} : xxhash64-impl-XxHash64-write-put-2-requires-goal {𝓁}
+xxhash64-impl-XxHash64-write-put-2-requires known =
+    let left = left_by 32 stripe64 known.if-filled-ne0.rest.now known.settle-h.result.1.now known.if-filled-ne0.h
+      known.settle-h.result.0 omega known.settle-h.ensures.value in
+    omega (left, known.ranges-if-filled-ne0.self-buffer-length)
+
+pub xxhash64-impl-XxHash64-write-returns {𝓁} : xxhash64-impl-XxHash64-write-returns-goal {𝓁}
+xxhash64-impl-XxHash64-write-returns known =
+    let at : ℕ = known.fields_of-self.len % 32 in
+    let len : known.wrapping_add-len.result ≡ (known.fields_of-self.len + length known.args.bytes.now) % 2 ^ 64 =
+      omega (known.wrapping_add-len.ensures.value, known.len.ensures.value) in
+    let enough : 32 - at ≤ length known.args.bytes.now =
+      omega (known.filled.is, known.len-2.ensures.value, known.if-len-filled.is) in
+    let all : settle 32 stripe64 known.if-filled-ne0.rest.now known.if-filled-ne0.h
+        ≡ settle 32 stripe64 (take at known.fields_of-self.buffer ++ known.args.bytes.now) known.fields_of-self.h =
+      elim known.if-filled-ne0.branch [
+          inl way ↦
+            (λ i. settle 32 stripe64 (way.rest-is i).now (way.h-is i))
+            ∙ filled_by 32 stripe64 at known.fields_of-self.h way.mix-h.result known.fields_of-self.buffer
+                way.borrow-put-then-filled-ne0.new known.args.bytes.now way.split_at-first.result.0.now
+                way.split_at-first.result.1.now omega known.ranges-fields_of-self.self-buffer-length omega enough
+                (way.split_at-first.ensures.front ∙ ap (λ n. take (32 - n) known.args.bytes.now) known.filled.is)
+                (way.split_at-first.ensures.rest ∙ ap (λ n. drop (32 - n) known.args.bytes.now) known.filled.is)
+                (way.put-then-filled-ne0.ensures.value
+                  ∙ ap (λ n. pasted n known.fields_of-self.buffer way.split_at-first.result.0.now) known.filled.is)
+                way.mix-h.ensures.value
+        | inr way ↦
+            (λ i. settle 32 stripe64 (way.rest-is i).now (way.h-is i))
+            ∙ ap (λ n. settle 32 stripe64 (take n known.fields_of-self.buffer ++ known.args.bytes.now)
+                  known.fields_of-self.h)
+                (sym way.if-filled-ne0.is ∙ known.filled.is)
+        ] in
+    known.end-self
+    ∙ long_by 32 stripe64 (2 ^ 64) at (known.wrapping_add-len.result % 32) known.wrapping_add-len.result
+        known.fields_of-self.h known.settle-h.result.0 known.fields_of-self.len known.fields_of-self.buffer
+        known.if-filled-ne0.self-buffer known.borrow-put-2.new known.args.bytes.now known.settle-h.result.1.now
+        known.ranges-fields_of-self.self-buffer-length omega (omega len) (known.settle-h.ensures.value ∙ all)
+        known.put-2.ensures.value len
+    ∙ ap (write64 known.args.bytes.now) (sym known.fields_of-self.is)
+
+pub xxhash32-init-returns {𝓁} : xxhash32-init-returns-goal {𝓁}
+unfolding init32
+xxhash32-init-returns known = cc
+
+pub xxhash32-round-returns {𝓁} : xxhash32-round-returns-goal {𝓁}
+unfolding round32
+xxhash32-round-returns known = cc
+
+pub xxhash32-mix-returns {𝓁} : xxhash32-mix-returns-goal {𝓁}
+unfolding stripe32
+xxhash32-mix-returns known = cc
+
+pub xxhash32-sum-returns {𝓁} : xxhash32-sum-returns-goal {𝓁}
+unfolding sum32
+xxhash32-sum-returns known = cc
+
+pub xxhash32-narrow-returns {𝓁} : xxhash32-narrow-returns-goal {𝓁}
+unfolding four32
+xxhash32-narrow-returns known = cc
+
+pub xxhash32-byte-returns {𝓁} : xxhash32-byte-returns-goal {𝓁}
+unfolding byte32
+xxhash32-byte-returns known = cc
+
+pub xxhash32-avalanche-returns {𝓁} : xxhash32-avalanche-returns-goal {𝓁}
+unfolding avalanche32
+xxhash32-avalanche-returns known = cc
+
+pub xxhash32-base-returns {𝓁} : xxhash32-base-returns-goal {𝓁}
+unfolding base32
+xxhash32-base-returns known = grind_qf
+
+pub xxhash32-end-returns {𝓁} : xxhash32-end-returns-goal {𝓁}
+unfolding end32
+xxhash32-end-returns known = cc
+
+pub xxhash32-impl-XxHash32-oneshot-returns {𝓁} : xxhash32-impl-XxHash32-oneshot-returns-goal {𝓁}
+unfolding xxh32
+xxhash32-impl-XxHash32-oneshot-returns known = cc
+
+pub xxhash32-impl-XxHash32-finish_32-returns {𝓁} : xxhash32-impl-XxHash32-finish_32-returns-goal {𝓁}
+unfolding digest32
+xxhash32-impl-XxHash32-finish_32-returns known = cc
+
+pub xxhash64-init-returns {𝓁} : xxhash64-init-returns-goal {𝓁}
+unfolding init64
+xxhash64-init-returns known = cc
+
+pub xxhash64-round-returns {𝓁} : xxhash64-round-returns-goal {𝓁}
+unfolding round64
+xxhash64-round-returns known = cc
+
+pub xxhash64-mix-returns {𝓁} : xxhash64-mix-returns-goal {𝓁}
+unfolding stripe64
+xxhash64-mix-returns known = cc
+
+pub xxhash64-sum-returns {𝓁} : xxhash64-sum-returns-goal {𝓁}
+unfolding sum64
+xxhash64-sum-returns known = cc
+
+pub xxhash64-merge-returns {𝓁} : xxhash64-merge-returns-goal {𝓁}
+unfolding merge
+xxhash64-merge-returns known = cc
+
+pub xxhash64-converge-returns {𝓁} : xxhash64-converge-returns-goal {𝓁}
+unfolding converge64
+xxhash64-converge-returns known = cc
+
+pub xxhash64-wide-returns {𝓁} : xxhash64-wide-returns-goal {𝓁}
+unfolding eight
+xxhash64-wide-returns known = cc
+
+pub xxhash64-narrow-returns {𝓁} : xxhash64-narrow-returns-goal {𝓁}
+unfolding four64
+xxhash64-narrow-returns known = cc
+
+pub xxhash64-byte-returns {𝓁} : xxhash64-byte-returns-goal {𝓁}
+unfolding byte64
+xxhash64-byte-returns known = cc
+
+pub xxhash64-avalanche-returns {𝓁} : xxhash64-avalanche-returns-goal {𝓁}
+unfolding avalanche64
+xxhash64-avalanche-returns known = cc
+
+pub xxhash64-base-returns {𝓁} : xxhash64-base-returns-goal {𝓁}
+unfolding base64
+xxhash64-base-returns known = grind_qf
+
+pub xxhash64-end-returns {𝓁} : xxhash64-end-returns-goal {𝓁}
+unfolding end64
+xxhash64-end-returns known =
+    let fits : known.args.len % 2 ^ 64 ≡ known.args.len = omega known.ranges.len in cc
+
+pub xxhash64-impl-XxHash64-oneshot-returns {𝓁} : xxhash64-impl-XxHash64-oneshot-returns-goal {𝓁}
+unfolding xxh64
+xxhash64-impl-XxHash64-oneshot-returns known = cc
+
+pub xxhash64-impl-XxHash64-finish-returns {𝓁} : xxhash64-impl-XxHash64-finish-returns-goal {𝓁}
+unfolding digest64
+xxhash64-impl-XxHash64-finish-returns known = cc

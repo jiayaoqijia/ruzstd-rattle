@@ -1,0 +1,41 @@
+-- Copyright 2026 The twox-hash-rattle Authors
+-- Copyright 2026 The murmur3-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌^◌
+from Rattle.twox_hash.specs.XXHash use
+    Acc, Settled, end32, end64, init32, init64, settle, stripe32, stripe64
+from native.List use length
+from std.List use List, [], ◌++◌
+
+pub record Held (H : Type 0) : Type 0 where
+  pub h : H
+  pub kept : List ℕ
+  pub len : ℕ
+
+-- The hasher after these bytes
+unfoldable pub more : {H : Type 0} (size : ℕ) (mix : List ℕ → H → H) (modulus : ℕ) → List ℕ → Held H → Held H
+more size mix modulus bytes s =
+    let all : Settled _ = settle size mix (s.kept ++ bytes) s.h in
+    record { h = all.h; kept = all.rest; len = (s.len + length bytes) % modulus }
+
+abbrev pub fresh : {H : Type 0} → H → Held H
+fresh h = record { h = h; kept = []; len = 0 }
+
+abbrev pub new32 : ℕ → Held Acc
+new32 seed = fresh (init32 seed)
+
+abbrev pub write32 : List ℕ → Held Acc → Held Acc
+write32 = more 16 stripe32 (2 ^ 64)
+
+unfoldable pub digest32 : Held Acc → ℕ
+digest32 s = end32 s.h s.len s.kept
+
+abbrev pub new64 : ℕ → Held Acc
+new64 seed = fresh (init64 seed)
+
+abbrev pub write64 : List ℕ → Held Acc → Held Acc
+write64 = more 32 stripe64 (2 ^ 64)
+
+unfoldable pub digest64 : Held Acc → ℕ
+digest64 s = end64 s.h s.len s.kept
